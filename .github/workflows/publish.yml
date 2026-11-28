@@ -1,25 +1,31 @@
-# Publishes to npm when a GitHub release is published. Needs the NPM_TOKEN secret
-# (an npm "Automation" or granular token with publish rights).
+# Publishes to npm when a version tag is pushed: `npm version minor && git push --follow-tags`.
+# No stored secret: npm "trusted publishing" lets this workflow publish through GitHub's OIDC identity.
+# One-time setup on npmjs.com: package vue-windowed-scroller > Settings > Trusted Publisher >
+# GitHub Actions: owner KleiKodesh, repository vue-windowed-scroller, workflow publish.yml.
 name: Publish
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
+  workflow_dispatch:  # re-run on an existing tag (choose it as the ref) after fixing a setup problem
 jobs:
   publish:
     runs-on: ubuntu-24.04  # Playwright 1.59 has no browsers for 26.04
     permissions:
       contents: read
-      id-token: write
+      id-token: write  # the OIDC identity npm trusts
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24  # trusted publishing needs npm 11.5.1 or newer
           cache: npm
           registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest
+      - name: The tag must be the package version
+        if: github.ref_type == 'tag'
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+      # prepublishOnly runs the typecheck, the unit tests and the build first.
       - run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
