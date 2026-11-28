@@ -1,7 +1,11 @@
-# Publishes to npm when a version tag is pushed: `npm version minor && git push --follow-tags`.
-# No stored secret: npm "trusted publishing" lets this workflow publish through GitHub's OIDC identity.
+# Stages a release on npm when a version tag is pushed: `npm version minor && git push --follow-tags`.
+# The release goes live when a maintainer approves it (npmjs.com > package > Staged Packages, or
+# `npm stage approve <id>`), which asks for 2FA - so a stray tag can never publish by itself.
+# No stored secret: npm "trusted publishing" lets this workflow stage through GitHub's OIDC identity.
 # One-time setup on npmjs.com: package vue-windowed-scroller > Settings > Trusted Publisher >
-# GitHub Actions: owner KleiKodesh, repository vue-windowed-scroller, workflow publish.yml.
+# GitHub Actions: owner KleiKodesh, repository vue-windowed-scroller, workflow publish.yml,
+# "publish directly" left unchecked (stage only). A new trusted publisher must complete its
+# first successful run within 2 days, or it has to be created again.
 name: Publish
 on:
   push:
@@ -17,15 +21,18 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 24  # trusted publishing needs npm 11.5.1 or newer
+          node-version: 24
           cache: npm
           registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@latest
+      - run: npm install -g npm@latest  # staged publishing needs npm 11.15.0 or newer
       - name: The tag must be the package version
         if: github.ref_type == 'tag'
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      - run: npm run typecheck
+      - run: npm test
       - run: npm run test:e2e
-      # prepublishOnly runs the typecheck, the unit tests and the build first.
-      - run: npm publish --provenance --access public
+      - run: npm run build  # dist/ is what the package ships
+      # Provenance is added automatically when staging through trusted publishing.
+      - run: npm stage publish --access public
