@@ -23,7 +23,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          registry-url: https://registry.npmjs.org
+          # No registry-url: it makes setup-node export a placeholder NODE_AUTH_TOKEN, which npm then
+          # sends instead of the OIDC identity (E401). npm's default registry is the one we want.
       - run: npm install -g npm@latest  # staged publishing needs npm 11.15.0 or newer
       - name: The tag must be the package version
         if: github.ref_type == 'tag'
