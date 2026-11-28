@@ -37,3 +37,5 @@ jobs:
       - run: npm run build  # dist/ is what the package ships
       # Provenance is added automatically when staging through trusted publishing.
       - run: npm stage publish --access public
+        env:
+          NPM_CONFIG_LOGLEVEL: verbose  # shows the OIDC login attempt
