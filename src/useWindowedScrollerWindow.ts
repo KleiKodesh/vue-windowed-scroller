@@ -628,11 +628,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       if (side === 'bottom') {
         placeholderBottomPx.value = estimatePx
       } else {
+        const scrollBeforeBlank = viewportBefore.scrollTop
         placeholderTopPx.value = estimatePx
         await nextTick()
         // The blank pushes the rows down: scroll by its height so the reader stays on their row,
         // with the blank above them to scroll into. Our own hold, not a move of the reader's.
-        viewportBefore.scrollTop += estimatePx
+        // Not when the render the blank caused already did it (the update hook holds the anchor row): a
+        // second shift would stack on it and throw the view to the end of the list - the first window of a
+        // list opened deep, whose rows above arrive at once.
+        if (viewportBefore.scrollTop === scrollBeforeBlank) viewportBefore.scrollTop += estimatePx
         heldScrollTop = viewportBefore.scrollTop
         rememberAnchor()
       }
