@@ -415,7 +415,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       let isTargetPastEnd = false
       const applied = await prepareWindow(generation, start, wantEnd, () => {
         if (target >= options.count()) { isTargetPastEnd = true; return }
-        // Nothing to hold through the rebuild: the view is leaving wherever it was.
+        // Nothing to hold through the rebuild: the view is leaving wherever it was. The blank of an
+        // extension this landing supersedes goes too.
+        clearPlaceholders()
         anchor = null
         isPinnedToEnd = false
         windowStart.value = start
@@ -533,6 +535,18 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    */
   function fill() {
     const viewport = options.viewport()
+    if (viewport && windowEnd.value > windowStart.value && placeholdersPx() > 0) {
+      const target = rowBeyondBlank(viewport)
+      if (target != null && !(landingAskedFor != null && landingAskedFor === landingGeneration)) {
+        // The reader has scrolled through the blank to its far end: the rows it stands for are not
+        // here yet and may be slow to come. Do not wait for them - land where the estimates say the
+        // reader is now (the scrollbar's own jump), so a fast fling can never be held at an edge. The
+        // landing supersedes the slow extension; the newest position wins.
+        clearPlaceholders()
+        void landAt(target)
+        return
+      }
+    }
     if (!viewport || isWindowChangePending() || windowEnd.value <= windowStart.value) return
     const count = options.count()
     const now = performance.now()
@@ -552,6 +566,26 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   let lastFillAt = 0
   let lastFillScrollTop = 0
   let scrollSpeedPxPerMs = 0
+
+  /**
+   * The row the reader is at when they have scrolled to the far end of a blank (see extend): its
+   * estimated position, a screen further on so the landing is ahead of a fling rather than behind it.
+   * Null while the blank still has room to scroll into.
+   */
+  function rowBeyondBlank(viewport: HTMLElement): number | null {
+    const mounted = windowEnd.value - windowStart.value
+    const contentPx = viewport.scrollHeight - placeholdersPx()
+    if (mounted <= 0 || contentPx <= 0) return null
+    const averageRowPx = Math.max(1, contentPx / mounted)
+    if (placeholderBottomPx.value > 0 && viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 2) {
+      const seenBeyondPx = viewport.scrollTop + viewport.clientHeight - (placeholderTopPx.value + contentPx)
+      return Math.min(options.count() - 1, windowEnd.value + Math.ceil((Math.max(0, seenBeyondPx) + viewport.clientHeight) / averageRowPx))
+    }
+    if (placeholderTopPx.value > 0 && viewport.scrollTop <= 2) {
+      return Math.max(0, windowStart.value - Math.ceil((placeholderTopPx.value + viewport.clientHeight) / averageRowPx))
+    }
+    return null
+  }
 
   /** EXTEND_ROWS plus whatever covers `shortfallPx` of edge already lost and the next LOOKAHEAD_MS of scrolling, at the mounted average. */
   function rowsToExtend(viewport: HTMLElement, shortfallPx: number): number {
@@ -584,12 +618,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     // clamping at the end of the mounted rows. Gone in the very patch the rows arrive in.
     const viewportBefore = options.viewport()
     const mountedRows = endBefore - startBefore
+    // Measured before any blank is added: the "did the rows add height?" check below compares with it.
+    const heightBefore = viewportBefore?.scrollHeight ?? 0
+    // The rows are asked for at once, in this very tick: the blank must not delay the request.
+    const asking = options.ensureRows(addStart, addEnd)
+    asking.catch(() => { /* handled where it is awaited */ })
     if (viewportBefore && mountedRows > 0) {
-      const estimatePx = Math.round(((viewportBefore.scrollHeight - placeholdersPx()) / mountedRows) * (addEnd - addStart))
+      const estimatePx = Math.round((heightBefore / mountedRows) * (addEnd - addStart))
       if (side === 'bottom') {
         placeholderBottomPx.value = estimatePx
-        // Rendered before the rows are asked for, so what is measured later really includes it.
-        await nextTick()
       } else {
         placeholderTopPx.value = estimatePx
         await nextTick()
@@ -601,7 +638,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       }
     }
     try {
-      await options.ensureRows(addStart, addEnd)
+      await asking
     } catch {
       clearPlaceholders()
       endGrowthRequest(request)
@@ -617,7 +654,6 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       fill()
       return
     }
-    const heightBefore = viewport.scrollHeight - placeholdersPx()
     clearPlaceholders()
     if (side === 'bottom') {
       // The count may have shrunk while the rows were fetched.

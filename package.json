@@ -1,6 +1,6 @@
 {
   "name": "vue-windowed-scroller",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "A Vue 3 windowed list for long, variable-height content: real flow rows (no estimated positions), exact jumps, a scrollbar for the whole list, and a row source that may be slow or fail.",
   "license": "MIT",
   "type": "module",
