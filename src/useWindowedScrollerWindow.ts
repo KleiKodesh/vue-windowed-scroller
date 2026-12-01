@@ -8,7 +8,7 @@
  * (offsetTop within the content element) — nothing is estimated.
  *
  * Rows are asked for before they are mounted (`ensureRows`), so a row is never on
- * screen without its content: no placeholders, and a landing renders once.
+ * screen without its content, and a landing renders once. A fast scroll that outruns a slow source gets a blank stretch (placeholderBottomPx) below the window until the rows arrive.
  *
  * Keeping the viewport still — the ANCHOR. Anything that changes the height of the
  * content above the viewport would shift what the reader is looking at: rows being
@@ -36,10 +36,12 @@ const ROWS_BELOW_ON_REBUILD = 36
  * at the mounted rows' average height, so the window keeps ahead of a fling instead
  * of the native scroll clamping at the end of the mounted content.
  */
-const EXTEND_ROWS = 12
-const MAX_EXTEND_ROWS = 120
+const EXTEND_ROWS = 40
+const MAX_EXTEND_ROWS = 300
 /** Extend when the content runs out within this many pixels of the viewport (at least a screen). */
-const MIN_EDGE_PX = 600
+const MIN_EDGE_PX = 1200
+/** A fast scroll asks for the rows it will have eaten through in this long, so the fetch stays ahead of it. */
+const LOOKAHEAD_MS = 600
 /**
  * Rows this far outside the viewport are kept when the far side is trimmed, as a
  * multiple of the extension edge. MUST exceed 1: trimming below the edge would put
@@ -76,6 +78,8 @@ export interface WindowedScrollerLandingOptions {
 export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions) {
   const windowStart = ref(0)
   const windowEnd = ref(0)
+  /** Blank space (px) standing in below the window for rows being fetched - see extend. */
+  const placeholderBottomPx = ref(0)
   // What holds fill() back: a window change being prepared (its rows requested) or
   // applied but not yet patched into the DOM - filling then would measure a layout
   // that is about to change.
@@ -525,6 +529,11 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewport = options.viewport()
     if (!viewport || isWindowChangePending() || windowEnd.value <= windowStart.value) return
     const count = options.count()
+    const now = performance.now()
+    const elapsed = now - lastFillAt
+    scrollSpeedPxPerMs = elapsed > 0 && elapsed < 250 ? Math.abs(viewport.scrollTop - lastFillScrollTop) / elapsed : 0
+    lastFillAt = now
+    lastFillScrollTop = viewport.scrollTop
     const edge = edgePx(viewport)
     const belowViewport = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
     if (windowEnd.value < count && belowViewport < edge) {
@@ -534,12 +543,17 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     }
   }
 
-  /** EXTEND_ROWS plus whatever covers `shortfallPx` of edge already lost, at the mounted average. */
+  let lastFillAt = 0
+  let lastFillScrollTop = 0
+  let scrollSpeedPxPerMs = 0
+
+  /** EXTEND_ROWS plus whatever covers `shortfallPx` of edge already lost and the next LOOKAHEAD_MS of scrolling, at the mounted average. */
   function rowsToExtend(viewport: HTMLElement, shortfallPx: number): number {
     const mounted = windowEnd.value - windowStart.value
-    if (mounted <= 0 || shortfallPx <= 0) return EXTEND_ROWS
-    const averageRowPx = viewport.scrollHeight / mounted
-    return Math.min(MAX_EXTEND_ROWS, EXTEND_ROWS + Math.ceil(shortfallPx / Math.max(1, averageRowPx)))
+    if (mounted <= 0) return EXTEND_ROWS
+    const averageRowPx = Math.max(1, (viewport.scrollHeight - placeholderBottomPx.value) / mounted)
+    const wantedPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
+    return Math.min(MAX_EXTEND_ROWS, EXTEND_ROWS + Math.ceil(wantedPx / averageRowPx))
   }
 
   /**
@@ -559,22 +573,35 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const addStart = side === 'bottom' ? endBefore : blockStartOf(Math.max(0, startBefore - rows))
     const addEnd = side === 'bottom' ? Math.min(options.count(), endBefore + rows) : startBefore
     const request = beginGrowthRequest()
+    // While the rows are fetched, a blank stretch the size of their estimate (mounted
+    // average) lies below the window, so a fast scroll keeps moving instead of
+    // clamping at the end of the mounted rows. Gone in the very patch the rows arrive in.
+    const viewportBefore = options.viewport()
+    const mountedRows = endBefore - startBefore
+    if (side === 'bottom' && viewportBefore && mountedRows > 0) {
+      placeholderBottomPx.value = Math.round(((viewportBefore.scrollHeight - placeholderBottomPx.value) / mountedRows) * (addEnd - addStart))
+      // Rendered before the rows are asked for, so what is measured later really includes it.
+      await nextTick()
+    }
     try {
       await options.ensureRows(addStart, addEnd)
     } catch {
+      placeholderBottomPx.value = 0
       endGrowthRequest(request)
       return
     }
     endGrowthRequest(request)
     const viewport = options.viewport()
-    if (!viewport) return
+    if (!viewport) { placeholderBottomPx.value = 0; return }
     if (windowStart.value !== startBefore || windowEnd.value !== endBefore) {
+      placeholderBottomPx.value = 0
       // Measure the new window once it is in the DOM, not before.
       await nextTick()
       fill()
       return
     }
-    const heightBefore = viewport.scrollHeight
+    const heightBefore = viewport.scrollHeight - placeholderBottomPx.value
+    placeholderBottomPx.value = 0
     if (side === 'bottom') {
       // The count may have shrunk while the rows were fetched.
       windowEnd.value = Math.min(addEnd, options.count())
@@ -677,6 +704,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   return {
     windowStart,
     windowEnd,
+    placeholderBottomPx,
     isRowInWindow,
     clampToCount,
     replaceRows,

@@ -107,7 +107,7 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     const window = withViewport(100, 160, 110)
     window.replaceRows(120, 0, 30_000)
     expect(window.windowStart.value).toBe(100)
-    expect(window.windowEnd.value).toBe(120 + 120)
+    expect(window.windowEnd.value).toBe(120 + 300)
   })
 
   it('keeps the rows after a small insert below the reader', () => {

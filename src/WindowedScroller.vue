@@ -39,7 +39,7 @@
  * (WindowedScrollerBar.vue, useWindowedScrollerBarMapping).
  *
  * Rows are asked for (`ensureRows`) before a range is mounted, so nothing is ever
- * rendered as a placeholder.
+ * rendered as a placeholder. Only a source slower than a fast scroll shows a blank stretch with a spinner below the window meanwhile.
  *
  * `pinnedIndexes` keeps rows mounted outside the window, out of flow and clipped —
  * the two ends of a text selection, so a native Range keeps its boundary text nodes.
@@ -197,6 +197,7 @@ function rowKind(index: number): WindowedScrollerRowKind {
 const {
   windowStart,
   windowEnd,
+  placeholderBottomPx,
   isRowInWindow,
   clampToCount,
   replaceRows: replaceWindowRows,
@@ -798,6 +799,9 @@ defineExpose({
             </template>
           </div>
         </template>
+        <div v-if="placeholderBottomPx > 0" class="windowed-scroller-placeholder" :style="{ height: `${placeholderBottomPx}px` }" aria-hidden="true">
+          <div class="windowed-scroller-spinner" />
+        </div>
       </div>
     </div>
     <div v-if="isOpeningSlow" class="windowed-scroller-opening">
@@ -837,6 +841,17 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: center;
+}
+/* Blank stretch standing in for rows being fetched. Its spinner is STICKY at the middle of the
+   viewport, so it stays on screen while the blank scrolls by, instead of being scrolled away with it. */
+.windowed-scroller-placeholder {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+.windowed-scroller-placeholder > .windowed-scroller-spinner {
+  position: sticky;
+  top: calc(50% - 14px);
 }
 .windowed-scroller-spinner {
   width: 28px;
