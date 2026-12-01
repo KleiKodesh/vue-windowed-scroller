@@ -180,7 +180,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   let isPinnedToEnd = false
 
   function isViewportAtListEnd(viewport: HTMLElement) {
-    return windowEnd.value >= options.count() && viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1
+    // A list at the very top is never "at its end": while its rows still fit the viewport (a search streaming in its first
+    // hits) top and bottom coincide, and holding the "end" would drag the view down with every row that arrives.
+    return viewport.scrollTop > 0 && windowEnd.value >= options.count() && viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1
   }
 
   /**
