@@ -14,7 +14,7 @@ boxes at estimated offsets. So:
 - **Opening deep in the list is a normal open.** The start row is an argument
   (`initialIndex`), not a scroll after mounting at the top.
 - **Rows are fetched before they mount.** Your `ensureRows(start, end)` resolves when
-  the rows can be rendered; nothing is shown as a placeholder while the source keeps up. A source slower than a fast scroll shows a blank stretch (the mounted rows' average height per row being fetched) with a spinner at the middle of the viewport, below the window only, until the rows arrive.
+  the rows can be rendered; nothing is shown as a placeholder while the source keeps up. A source slower than a fast scroll shows a blank stretch (the mounted rows' average height per row being fetched), below the window only, until the rows arrive.
 - **A difficult row source never leaves it stuck.** Slow, failing, never answering,
   still streaming in, shrinking: the list keeps growing as the reader pushes on, with
   one request per reader move at most - never a retry loop, never a timer.

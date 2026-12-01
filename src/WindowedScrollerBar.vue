@@ -342,10 +342,12 @@ defineExpose({ barElement, targetAt, thumbRect })
 </template>
 
 <style scoped>
-/* Thumb = the scroller colour at 30% on a transparent track, like a native bar.
+/* Thumb = the scroller colour at 30% on a transparent track that turns an opaque, barely perceptible grey (2%) on hover.
    Theme it with --windowed-scroller-color (default: the text colour), or set
-   --bar-thumb / --bar-thumb-hover / --bar-thumb-active outright. */
+   --windowed-scroller-background (the surface the track is mixed into, so it is opaque) / --bar-track / --bar-thumb / --bar-thumb-hover / --bar-thumb-active outright. */
 .windowed-scroller-bar {
+  --bar-track: color-mix(in srgb, var(--windowed-scroller-color, currentColor) 2%, var(--windowed-scroller-background, Canvas));
+  transition: background-color 120ms;
   --bar-thumb: color-mix(in srgb, var(--windowed-scroller-color, currentColor) 30%, transparent);
   --bar-thumb-hover: color-mix(in srgb, var(--windowed-scroller-color, currentColor) 45%, transparent);
   --bar-thumb-active: color-mix(in srgb, var(--windowed-scroller-color, currentColor) 60%, transparent);
@@ -355,6 +357,9 @@ defineExpose({ barElement, targetAt, thumbRect })
   height: 100%;
   user-select: none;
   touch-action: none;
+}
+.windowed-scroller-bar:hover {
+  background: var(--bar-track);
 }
 .windowed-scroller-bar-track {
   position: relative;

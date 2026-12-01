@@ -78,8 +78,14 @@ export interface WindowedScrollerLandingOptions {
 export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions) {
   const windowStart = ref(0)
   const windowEnd = ref(0)
-  /** Blank space (px) standing in below the window for rows being fetched - see extend. */
+  /** Blank space (px) standing in below / above the window for rows being fetched - see extend. */
   const placeholderBottomPx = ref(0)
+  const placeholderTopPx = ref(0)
+  const placeholdersPx = () => placeholderBottomPx.value + placeholderTopPx.value
+  function clearPlaceholders() {
+    placeholderBottomPx.value = 0
+    placeholderTopPx.value = 0
+  }
   // What holds fill() back: a window change being prepared (its rows requested) or
   // applied but not yet patched into the DOM - filling then would measure a layout
   // that is about to change.
@@ -551,7 +557,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   function rowsToExtend(viewport: HTMLElement, shortfallPx: number): number {
     const mounted = windowEnd.value - windowStart.value
     if (mounted <= 0) return EXTEND_ROWS
-    const averageRowPx = Math.max(1, (viewport.scrollHeight - placeholderBottomPx.value) / mounted)
+    const averageRowPx = Math.max(1, (viewport.scrollHeight - placeholdersPx()) / mounted)
     const wantedPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
     return Math.min(MAX_EXTEND_ROWS, EXTEND_ROWS + Math.ceil(wantedPx / averageRowPx))
   }
@@ -574,34 +580,45 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const addEnd = side === 'bottom' ? Math.min(options.count(), endBefore + rows) : startBefore
     const request = beginGrowthRequest()
     // While the rows are fetched, a blank stretch the size of their estimate (mounted
-    // average) lies below the window, so a fast scroll keeps moving instead of
+    // average) lies on the side they will be added, so a fast scroll keeps moving instead of
     // clamping at the end of the mounted rows. Gone in the very patch the rows arrive in.
     const viewportBefore = options.viewport()
     const mountedRows = endBefore - startBefore
-    if (side === 'bottom' && viewportBefore && mountedRows > 0) {
-      placeholderBottomPx.value = Math.round(((viewportBefore.scrollHeight - placeholderBottomPx.value) / mountedRows) * (addEnd - addStart))
-      // Rendered before the rows are asked for, so what is measured later really includes it.
-      await nextTick()
+    if (viewportBefore && mountedRows > 0) {
+      const estimatePx = Math.round(((viewportBefore.scrollHeight - placeholdersPx()) / mountedRows) * (addEnd - addStart))
+      if (side === 'bottom') {
+        placeholderBottomPx.value = estimatePx
+        // Rendered before the rows are asked for, so what is measured later really includes it.
+        await nextTick()
+      } else {
+        placeholderTopPx.value = estimatePx
+        await nextTick()
+        // The blank pushes the rows down: scroll by its height so the reader stays on their row,
+        // with the blank above them to scroll into. Our own hold, not a move of the reader's.
+        viewportBefore.scrollTop += estimatePx
+        heldScrollTop = viewportBefore.scrollTop
+        rememberAnchor()
+      }
     }
     try {
       await options.ensureRows(addStart, addEnd)
     } catch {
-      placeholderBottomPx.value = 0
+      clearPlaceholders()
       endGrowthRequest(request)
       return
     }
     endGrowthRequest(request)
     const viewport = options.viewport()
-    if (!viewport) { placeholderBottomPx.value = 0; return }
+    if (!viewport) { clearPlaceholders(); return }
     if (windowStart.value !== startBefore || windowEnd.value !== endBefore) {
-      placeholderBottomPx.value = 0
+      clearPlaceholders()
       // Measure the new window once it is in the DOM, not before.
       await nextTick()
       fill()
       return
     }
-    const heightBefore = viewport.scrollHeight - placeholderBottomPx.value
-    placeholderBottomPx.value = 0
+    const heightBefore = viewport.scrollHeight - placeholdersPx()
+    clearPlaceholders()
     if (side === 'bottom') {
       // The count may have shrunk while the rows were fetched.
       windowEnd.value = Math.min(addEnd, options.count())
@@ -705,6 +722,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     windowStart,
     windowEnd,
     placeholderBottomPx,
+    placeholderTopPx,
     isRowInWindow,
     clampToCount,
     replaceRows,

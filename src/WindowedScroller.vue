@@ -39,7 +39,7 @@
  * (WindowedScrollerBar.vue, useWindowedScrollerBarMapping).
  *
  * Rows are asked for (`ensureRows`) before a range is mounted, so nothing is ever
- * rendered as a placeholder. Only a source slower than a fast scroll shows a blank stretch with a spinner below the window meanwhile.
+ * rendered as a placeholder. Only a source slower than a fast scroll shows a blank stretch above or below the window meanwhile.
  *
  * `pinnedIndexes` keeps rows mounted outside the window, out of flow and clipped —
  * the two ends of a text selection, so a native Range keeps its boundary text nodes.
@@ -198,6 +198,7 @@ const {
   windowStart,
   windowEnd,
   placeholderBottomPx,
+  placeholderTopPx,
   isRowInWindow,
   clampToCount,
   replaceRows: replaceWindowRows,
@@ -772,6 +773,7 @@ defineExpose({
         class="windowed-scroller-content"
         :style="endPaddingEm && windowEnd >= count ? { paddingBottom: `${endPaddingEm}em` } : undefined"
       >
+        <div v-if="placeholderTopPx > 0" class="windowed-scroller-placeholder" :style="{ height: `${placeholderTopPx}px` }" aria-hidden="true" />
         <template v-for="group in renderedGroups" :key="group.key">
           <div
             v-if="group.kind === 'block'"
@@ -799,9 +801,7 @@ defineExpose({
             </template>
           </div>
         </template>
-        <div v-if="placeholderBottomPx > 0" class="windowed-scroller-placeholder" :style="{ height: `${placeholderBottomPx}px` }" aria-hidden="true">
-          <div class="windowed-scroller-spinner" />
-        </div>
+        <div v-if="placeholderBottomPx > 0" class="windowed-scroller-placeholder" :style="{ height: `${placeholderBottomPx}px` }" aria-hidden="true" />
       </div>
     </div>
     <div v-if="isOpeningSlow" class="windowed-scroller-opening">
@@ -842,16 +842,9 @@ defineExpose({
   align-items: center;
   justify-content: center;
 }
-/* Blank stretch standing in for rows being fetched. Its spinner is STICKY at the middle of the
-   viewport, so it stays on screen while the blank scrolls by, instead of being scrolled away with it. */
+/* Stands in for rows being fetched: just blank space of their estimated height, so the scroll keeps moving. */
 .windowed-scroller-placeholder {
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-}
-.windowed-scroller-placeholder > .windowed-scroller-spinner {
-  position: sticky;
-  top: calc(50% - 14px);
+  pointer-events: none;
 }
 .windowed-scroller-spinner {
   width: 28px;
