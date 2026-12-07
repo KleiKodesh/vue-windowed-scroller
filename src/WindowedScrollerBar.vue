@@ -16,11 +16,16 @@
  * a minimum span, so a section can be pointed at — windowedScrollerTrackMap.ts.
  * `targetAt` tells a hover label what is under the pointer: the thumb (the current
  * position) or the position a drag of the thumb to there would land on.
+ *
+ * Vertical (beside the viewport) or `horizontal` (below it: a list scrolled sideways, or the
+ * cross-axis bar of a list wider than its viewport). "Along" below is down the vertical bar and
+ * across the horizontal one, from its start: the left end, or the right one when `reversed` (a
+ * right-to-left list, which starts at the right).
  */
 import { useScrollerHostWindow, useScrollerOptions } from './config'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useEventListener, useIntervalFn } from '@vueuse/core'
-import { useElementHeight } from './useElementResizeObserver'
+import { useElementExtent } from './useElementResizeObserver'
 import { buildTrackMap, positionForTrackOffset, trackOffsetForPosition, type TrackMap } from './windowedScrollerTrackMap'
 import type { WindowedScrollerBarState } from './windowedScrollerTypes'
 
@@ -37,7 +42,26 @@ const props = defineProps<{
    * Windows), its narrower thumb and smaller arrow glyphs - measured from a native thin bar.
    */
   thin?: boolean
+  /** Lies across, below the viewport, and moves along the viewport's width. */
+  horizontal?: boolean
+  /** Horizontal: starts at the right (a right-to-left list). */
+  reversed?: boolean
 }>()
+
+/** A pointer's coordinate along the bar, in viewport pixels, growing from the bar's start. */
+function along(event: { clientX: number; clientY: number }): number {
+  if (!props.horizontal) return event.clientY
+  return props.reversed ? -event.clientX : event.clientX
+}
+/** Where a rectangle starts along the bar, in the same coordinate as `along`. */
+function rectStart(rect: DOMRect): number {
+  if (!props.horizontal) return rect.top
+  return props.reversed ? -rect.right : rect.left
+}
+/** A rectangle's extent along the bar. */
+function rectSize(rect: DOMRect): number {
+  return props.horizontal ? rect.width : rect.height
+}
 
 const totalHeight = computed(() => props.barState.totalHeight.value)
 const position = computed(() => props.barState.position.value)
@@ -97,10 +121,11 @@ onMounted(() => { barWidth.value = nativeScrollbarWidth(!!props.thin) })
 const barElement = ref<HTMLElement | null>(null)
 /** The part between the arrows that the thumb travels in. */
 const trackElement = ref<HTMLElement | null>(null)
-const trackHeight = useElementHeight(trackElement)
+const isHorizontal = () => !!props.horizontal
+const trackHeight = useElementExtent(trackElement, isHorizontal)
 // Observed, not read once: a pane resize changes it, and everything below —
 // scrollable, the thumb's length, the drag mapping — must follow.
-const observedViewportHeight = useElementHeight(() => props.viewport)
+const observedViewportHeight = useElementExtent(() => props.viewport, isHorizontal)
 const viewportHeight = computed(() => observedViewportHeight.value || trackHeight.value)
 const isScrollable = computed(() => totalHeight.value > viewportHeight.value + 1)
 const maxPosition = computed(() => Math.max(1, totalHeight.value - viewportHeight.value))
@@ -176,7 +201,7 @@ function onThumbPointerDown(event: PointerEvent) {
   event.preventDefault()
   event.stopPropagation()
   drag.value = {
-    startY: event.clientY,
+    startY: along(event),
     startThumbTop: thumbTop.value,
     thumbTop: thumbTop.value,
     thumbHeight: thumbHeight.value,
@@ -190,7 +215,7 @@ function onThumbPointerDown(event: PointerEvent) {
 function onThumbPointerMove(event: PointerEvent) {
   const current = drag.value
   if (!current) return
-  current.thumbTop = Math.min(current.travel, Math.max(0, current.startThumbTop + event.clientY - current.startY))
+  current.thumbTop = Math.min(current.travel, Math.max(0, current.startThumbTop + along(event) - current.startY))
   // The snapshot names a position in ITS pixel space. The row-height estimate
   // behind that space moves with every landing the drag causes, so the same pixel
   // would name a different row by the end of a long drag (live-verified: 85% of the
@@ -239,7 +264,7 @@ let isTrackHeld = false
 
 function onTrackPointerDown(event: PointerEvent) {
   if (event.target !== trackElement.value || event.button !== 0) return
-  const pointerOffset = event.clientY - trackElement.value!.getBoundingClientRect().top
+  const pointerOffset = along(event) - rectStart(trackElement.value!.getBoundingClientRect())
   isTrackHeld = true
   emit('trackHold', positionForThumbTop(pointerOffset - thumbHeight.value / 2))
   pressAndHold(event, () => emit('trackStep'))
@@ -258,7 +283,10 @@ useEventListener(hostWindow, 'pointercancel', onPointerReleased)
 useEventListener(barElement, 'wheel', (event: WheelEvent) => {
   if (!props.viewport) return
   event.preventDefault()
-  props.viewport.scrollBy({ top: event.deltaY })
+  if (!props.horizontal) { props.viewport.scrollBy({ top: event.deltaY }); return }
+  // a mouse wheel only turns one way: on a bar lying across it moves along the bar
+  const delta = event.deltaX || event.deltaY
+  props.viewport.scrollBy({ left: props.reversed ? -delta : delta })
 }, { passive: false })
 
 // The app's hover hook (for scrollbars hidden until used): on entering the bar, and
@@ -285,11 +313,13 @@ function targetAt(clientY: number): { position: number; onThumb: boolean } | nul
   const track = trackElement.value
   if (!bar || !track) return null
   if (isDragging.value) return { position: shownPosition.value, onThumb: false }
+  // `clientY`: the pointer's coordinate along the bar (its clientX on a horizontal one)
+  const pointer = props.horizontal && props.reversed ? -clientY : clientY
   const barRect = bar.getBoundingClientRect()
-  if (clientY < barRect.top || clientY > barRect.bottom) return null
+  if (pointer < rectStart(barRect) || pointer > rectStart(barRect) + rectSize(barRect)) return null
   const trackRect = track.getBoundingClientRect()
-  const offset = clientY - trackRect.top
-  const onTrack = offset >= 0 && offset <= trackRect.height
+  const offset = pointer - rectStart(trackRect)
+  const onTrack = offset >= 0 && offset <= rectSize(trackRect)
   const onThumb = offset >= thumbTop.value && offset <= thumbTop.value + thumbHeight.value
   if (!isScrollable.value || !onTrack || onThumb) return { position: position.value, onThumb: true }
   return { position: positionForThumbTop(offset - thumbHeight.value / 2), onThumb: false }
@@ -303,7 +333,9 @@ function thumbRect(): { top: number; height: number; trackHeight: number } | nul
   // From the parent's position itself, not shownPosition: that follows through a
   // watcher, so it is a scroll behind until the next flush.
   const top = drag.value ? drag.value.thumbTop : thumbTopFor(position.value)
-  return { top: trackRect.top + top, height: thumbHeight.value, trackHeight: trackRect.height }
+  // along the bar: on a reversed one the thumb's start is its right edge, counted leftwards
+  const start = props.horizontal && props.reversed ? trackRect.right - top - thumbHeight.value : rectStart(trackRect) + top
+  return { top: start, height: thumbHeight.value, trackHeight: rectSize(trackRect) }
 }
 
 defineExpose({ barElement, targetAt, thumbRect })
@@ -313,12 +345,12 @@ defineExpose({ barElement, targetAt, thumbRect })
   <div
     ref="barElement"
     class="windowed-scroller-bar"
-    :class="{ 'is-disabled': !isScrollable, 'is-thin': thin }"
-    :style="{ width: `${barWidth}px` }"
+    :class="{ 'is-disabled': !isScrollable, 'is-thin': thin, 'is-horizontal': horizontal }"
+    :style="horizontal ? { height: `${barWidth}px`, direction: reversed ? 'rtl' : 'ltr' } : { width: `${barWidth}px` }"
   >
     <div
       class="windowed-scroller-bar-arrow is-up"
-      :style="{ height: `${barWidth}px` }"
+      :style="horizontal ? { width: `${barWidth}px` } : { height: `${barWidth}px` }"
       @pointerdown="onArrowPointerDown($event, -1)"
     />
     <div ref="trackElement" class="windowed-scroller-bar-track" @pointerdown="onTrackPointerDown">
@@ -326,7 +358,7 @@ defineExpose({ barElement, targetAt, thumbRect })
         v-if="isScrollable"
         class="windowed-scroller-thumb"
         :class="{ 'is-dragging': isDragging }"
-        :style="{ top: `${thumbTop}px`, height: `${thumbHeight}px` }"
+        :style="horizontal ? { insetInlineStart: `${thumbTop}px`, width: `${thumbHeight}px` } : { top: `${thumbTop}px`, height: `${thumbHeight}px` }"
         @pointerdown="onThumbPointerDown"
         @pointermove="onThumbPointerMove"
         @pointerup="onThumbPointerUp"
@@ -335,7 +367,7 @@ defineExpose({ barElement, targetAt, thumbRect })
     </div>
     <div
       class="windowed-scroller-bar-arrow is-down"
-      :style="{ height: `${barWidth}px` }"
+      :style="horizontal ? { width: `${barWidth}px` } : { height: `${barWidth}px` }"
       @pointerdown="onArrowPointerDown($event, 1)"
     />
   </div>
@@ -361,10 +393,16 @@ defineExpose({ barElement, targetAt, thumbRect })
 .windowed-scroller-bar:hover {
   background: var(--bar-track);
 }
+.windowed-scroller-bar.is-horizontal {
+  flex-direction: row;
+  height: auto;
+  width: 100%;
+}
 .windowed-scroller-bar-track {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
 }
 /* The modern (Fluent) Chromium thumb, measured from Edge at 3x: a fully rounded
    pill about 9px wide centred in the 16px gutter, over a bare track. */
@@ -385,10 +423,30 @@ defineExpose({ barElement, targetAt, thumbRect })
     top var(--bar-glide-ms, 220ms) cubic-bezier(0.33, 1, 0.68, 1),
     background-color 120ms;
 }
+/* Lying across: the same pill turned, centred in the gutter's height, glided along the inline axis. */
+.windowed-scroller-bar.is-horizontal .windowed-scroller-thumb {
+  left: auto;
+  top: 50%;
+  width: auto;
+  min-width: 0;
+  height: calc(100% - 7px);
+  min-height: 6px;
+  translate: 0 -50%;
+  transition:
+    inset-inline-start var(--bar-glide-ms, 220ms) cubic-bezier(0.33, 1, 0.68, 1),
+    background-color 120ms;
+}
+.windowed-scroller-bar.is-horizontal .windowed-scroller-thumb.is-dragging {
+  transition: background-color 120ms;
+}
 /* The thin bar's thumb: the native thin pill, a little narrower than its gutter. */
-.windowed-scroller-bar.is-thin .windowed-scroller-thumb {
+.windowed-scroller-bar.is-thin:not(.is-horizontal) .windowed-scroller-thumb {
   width: calc(100% - 4px);
   min-width: 4px;
+}
+.windowed-scroller-bar.is-thin.is-horizontal .windowed-scroller-thumb {
+  height: calc(100% - 4px);
+  min-height: 4px;
 }
 .windowed-scroller-bar.is-thin .windowed-scroller-bar-arrow::before {
   border-inline-width: 3px;
@@ -434,6 +492,29 @@ defineExpose({ barElement, targetAt, thumbRect })
 }
 .windowed-scroller-bar-arrow.is-down:hover::before {
   border-top-color: var(--bar-thumb-active);
+}
+/* Lying across, the glyphs point to the bar's ends: the start arrow toward the inline start (the right when reversed). */
+.windowed-scroller-bar.is-horizontal .windowed-scroller-bar-arrow::before {
+  border-inline: 0;
+  border-block: 4px solid transparent;
+}
+.windowed-scroller-bar.is-horizontal .windowed-scroller-bar-arrow.is-up::before {
+  border-bottom-width: 4px;
+  border-bottom-color: transparent;
+  border-inline-end: 5px solid var(--bar-thumb);
+}
+.windowed-scroller-bar.is-horizontal .windowed-scroller-bar-arrow.is-down::before {
+  border-top-width: 4px;
+  border-top-color: transparent;
+  border-inline-start: 5px solid var(--bar-thumb);
+}
+.windowed-scroller-bar.is-horizontal .windowed-scroller-bar-arrow.is-up:hover::before {
+  border-bottom-color: transparent;
+  border-inline-end-color: var(--bar-thumb-active);
+}
+.windowed-scroller-bar.is-horizontal .windowed-scroller-bar-arrow.is-down:hover::before {
+  border-top-color: transparent;
+  border-inline-start-color: var(--bar-thumb-active);
 }
 .windowed-scroller-bar.is-disabled .windowed-scroller-bar-arrow::before {
   opacity: 0.4;

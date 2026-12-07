@@ -24,9 +24,18 @@ function ensureRows(): Promise<void> {
   return Promise.resolve()
 }
 
+// ?axis=horizontal&dir=rtl: the rows side by side, starting at the right
+const query = new URLSearchParams(location.search)
+const axis = query.get('axis') === 'horizontal' ? 'horizontal' : 'vertical'
+const dir = query.get('dir') ?? 'ltr'
+// ?tall=1: rows of page height, their exact sizes given (rowSizes)
+const isTall = query.get('tall') === '1'
+const extent = (index: number) => isTall ? 900 + (index % 3) * 100 : 24 + (index % 5) * 8
+const rowSizes = isTall ? Float64Array.from({ length: count.value }, (_, index) => extent(index)) : undefined
+
 createApp({
   render: () =>
-    h(WindowedScroller, { ref: scroller, count: count.value, ensureRows, tabindex: 0, id: 'viewport' }, {
-      row: ({ index }: { index: number }) => h('div', { style: `height:${24 + (index % 5) * 8}px` }, `row ${index}`),
+    h(WindowedScroller, { ref: scroller, count: count.value, ensureRows, axis, dir, rowSizes, tabindex: 0, id: 'viewport' }, {
+      row: ({ index }: { index: number }) => h('div', { style: axis === 'horizontal' ? `width:${extent(index) * 3}px;height:200px` : `height:${extent(index)}px` }, `row ${index}`),
     }),
 }).mount('#app')

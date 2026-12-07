@@ -54,10 +54,25 @@
  *
  * Attributes fall through to the viewport (`tabindex`, data-*, style, native
  * listeners), so the caller treats it as the scroll element it is.
+ *
+ * AXIS (`axis="horizontal"`): the rows stand side by side and the list scrolls sideways - in
+ * the viewport's writing direction, so a right-to-left viewport starts at the right. Every
+ * measurement goes through windowedScrollerAxis.ts, so the window, the anchor and the bar work
+ * the same; the bar lies below the viewport, and a vertical wheel moves along the row while
+ * the rows fit the viewport's height. Flow mode is vertical only.
+ *
+ * ACROSS the axis the content may be wider (taller) than the viewport - a zoomed-in page:
+ * that is plain native scrolling, with a bar of its own drawn across while it overflows.
+ *
+ * `rowSizes` gives each row's exact size when the list knows it (pages, fixed-size cards):
+ * the bar is exact instead of estimated. `snap` makes the viewport come to rest at a row's
+ * start (CSS scroll snapping, proximity).
  */
 import { useScrollerHostWindow, useScrollerOptions } from './config'
-import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onUpdated, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch, type ComponentPublicInstance } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { useElementResizeObserver } from './useElementResizeObserver'
+import { createScrollAxis, type WindowedScrollerAxis } from './windowedScrollerAxis'
 import WindowedScrollerBar from './WindowedScrollerBar.vue'
 import { useWindowedScrollerWindow } from './useWindowedScrollerWindow'
 import { useWindowedScrollerBarMapping } from './useWindowedScrollerBarMapping'
@@ -135,6 +150,28 @@ const props = withDefaults(
     thin?: boolean
     /** Empty space after the last row, in em (relative to the list's font size), so the end of the list can scroll clear of the viewport's edge. Only present while the last row is mounted. */
     endPaddingEm?: number
+    /**
+     * The axis the rows are listed along: `vertical` (default) or `horizontal`, side by side in the viewport's
+     * writing direction. Read once: re-key the scroller to change it.
+     */
+    axis?: WindowedScrollerAxis
+    /**
+     * Each row's exact size along the axis, in px, `count` long, when the list knows it (pages, fixed-size
+     * cards): the scrollbar sums these instead of estimating. Hand over a new array when a size changes.
+     */
+    rowSizes?: ArrayLike<number>
+    /** The viewport comes to rest with a row's start at its start (scroll snapping, proximity). */
+    snap?: boolean
+    /**
+     * Content wider (taller, on a horizontal list) than the viewport - a zoomed-in page - gets a bar of its own across
+     * the viewport while it overflows. Without it the overflow still scrolls (touch, Shift + wheel), barless.
+     */
+    crossScrollbar?: boolean
+    /**
+     * The attribute each row element carries its index in (default `data-index`), for code that finds a row from a node
+     * inside it; null for none - rows whose own content uses that attribute for something else.
+     */
+    rowIndexAttribute?: string | null
   }>(),
   { pinnedIndexes: () => [], mode: 'rows' },
 )
@@ -174,11 +211,30 @@ const viewportElement = ref<HTMLElement | null>(null)
 const contentElement = ref<HTMLElement | null>(null)
 const barReference = ref<InstanceType<typeof WindowedScrollerBar> | null>(null)
 
+// The axis is an argument of the scroller's creation, like the start row.
+const scrollAxis = createScrollAxis(props.axis ?? 'vertical')
+const isHorizontal = scrollAxis.isHorizontal
+/** The viewport reads right to left: a horizontal list starts at the right; a vertical one's cross bar does. */
+const isRightToLeft = ref(false)
+function readDirection() {
+  const viewport = viewportElement.value
+  if (!viewport) return
+  const rightToLeft = viewport.ownerDocument.defaultView?.getComputedStyle(viewport).direction === 'rtl'
+  isRightToLeft.value = rightToLeft
+  scrollAxis.isRightToLeft = isHorizontal && rightToLeft
+}
+
 const rowElements = new Map<number, HTMLElement>()
 function setRowElement(index: number, element: Element | ComponentPublicInstance | null) {
   if (element) rowElements.set(index, element as HTMLElement)
   else rowElements.delete(index)
 }
+/** The row element's index attribute (rowIndexAttribute). */
+function rowIndexAttributes(index: number): Record<string, number> {
+  const name = props.rowIndexAttribute === undefined ? 'data-index' : props.rowIndexAttribute
+  return name ? { [name]: index } : {}
+}
+
 function rowElement(index: number): HTMLElement | null {
   return rowElements.get(index) ?? null
 }
@@ -186,7 +242,7 @@ function rowElement(index: number): HTMLElement | null {
 // The block plan: which rows flow and where the blocks are. Rebuilt only when
 // the list changes shape — the window composable and the bar read it per call.
 const flowPlan = computed(() =>
-  props.mode === 'flow' ? buildFlowPlan(props.count, props.landmarkTiers ?? [], props.rowWeights) : ROWS_PLAN,
+  props.mode === 'flow' && !isHorizontal ? buildFlowPlan(props.count, props.landmarkTiers ?? [], props.rowWeights) : ROWS_PLAN,
 )
 
 function rowKind(index: number): WindowedScrollerRowKind {
@@ -218,6 +274,8 @@ const {
   rowElement,
   ensureRows: (start, end) => props.ensureRows?.(start, end) ?? Promise.resolve(),
   blockRange: (index) => flowPlan.value.blockRange(index),
+  axis: scrollAxis,
+  rowSize: (index) => (props.rowSizes && props.rowSizes.length === props.count ? props.rowSizes[index] ?? null : null),
 })
 
 const renderedRange = computed(() => ({ start: windowStart.value, end: windowEnd.value }))
@@ -286,8 +344,10 @@ const renderedGroups = computed<RenderedGroup[]>(() => {
 // events, resize observers, paint) ever sees an un-held layout.
 onBeforeUpdate(rememberAnchor)
 onUpdated(() => {
+  readDirection()
   holdAnchor()
   bar.syncFromViewport()
+  syncCrossBar()
 })
 
 // ── The scrollbar ──────────────────────────────────────────────────────────────
@@ -304,6 +364,8 @@ const bar = useWindowedScrollerBarMapping({
   landmarkTiers: () => props.landmarkTiers ?? [],
   rowWeights: () => props.rowWeights,
   flowPlan: () => flowPlan.value,
+  rowSizes: () => props.rowSizes,
+  axis: scrollAxis,
 })
 
 // ── Track hold: page to the destination named at the press ─────────────────────
@@ -328,18 +390,18 @@ function onTrackStep() {
   const target = heldTargetIndex
   const viewport = viewportElement.value
   if (target == null || heldTargetReached || !viewport) return
-  const page = viewport.clientHeight * PAGE_FRACTION
+  const page = scrollAxis.client(viewport) * PAGE_FRACTION
   const row = isRowRendered(target) ? rowElement(target) : null
   // Beyond the mounted window, paging a screen per tick takes minutes on a long
   // list (measured: ~170 rows/s against a target 30k rows away): land on it.
-  if (!row || Math.abs(row.offsetTop - viewport.scrollTop) <= page) {
+  if (!row || Math.abs(scrollAxis.offset(row) - scrollAxis.scroll(viewport)) <= page) {
     heldTargetReached = true
     void scrollToIndex(target)
     return
   }
   const current = readFirstVisible()?.index ?? bar.indexForPosition(bar.position.value)
   if (current === target) { heldTargetReached = true; return }
-  const maxPosition = Math.max(0, bar.totalHeight.value - viewport.clientHeight)
+  const maxPosition = Math.max(0, bar.totalHeight.value - scrollAxis.client(viewport))
   const direction = target > current ? 1 : -1
   bar.seek(Math.min(maxPosition, Math.max(0, bar.position.value + direction * page)))
 }
@@ -366,6 +428,7 @@ function onViewportScroll() {
   holdAnchorThroughScroll()
   rememberAnchor()
   bar.syncFromViewport()
+  syncCrossBar()
   fill()
   if (isOwnHold) return
   hasMovedSinceMoveEnd = true
@@ -426,7 +489,7 @@ onBeforeUnmount(onBarPointerUp)
 /** Runs one of the scroller's own landings and reports its end (see moveend). */
 async function runLanding<T>(land: () => Promise<T>, byReader = false): Promise<T> {
   const viewport = viewportElement.value
-  const before = viewport?.scrollTop
+  const before = viewport ? scrollAxis.scroll(viewport) : undefined
   const source: WindowedScrollerMoveSource = byReader || isBarPressed ? 'reader' : 'landing'
   landingSource = source
   landingsInFlight++
@@ -437,7 +500,7 @@ async function runLanding<T>(land: () => Promise<T>, byReader = false): Promise<
     landingsInFlight--
   }
   if (landingsInFlight > 0 || isBarPressed) return result
-  if (viewport && viewport.scrollTop !== before) landingScrollEndOwed = source
+  if (viewport && scrollAxis.scroll(viewport) !== before) landingScrollEndOwed = source
   else { hasMovedSinceMoveEnd = false; emit('moveend', source) }
   return result
 }
@@ -452,7 +515,7 @@ function nudge(px: number): void {
   const viewport = viewportElement.value
   if (!viewport || px === 0) return
   void runLanding(async () => {
-    viewport.scrollTop += px
+    scrollAxis.setScroll(viewport, scrollAxis.scroll(viewport) + px)
     // The new place is the anchor NOW, not when the scroll event arrives a frame later:
     // a layout change before that (rows mounting above, a re-wrap) is held against the
     // anchor and would put the view back where the nudge started.
@@ -471,8 +534,67 @@ useElementResizeObserver(contentElement, () => {
   holdAnchor()
   fill()
   bar.syncFromViewport()
+  syncCrossBar()
 })
-useElementResizeObserver(viewportElement, () => fill())
+useElementResizeObserver(viewportElement, () => { fill(); syncCrossBar() })
+
+// ── Across the axis: native scrolling, with a bar of its own while the content overflows ──
+
+const crossTotal = ref(0)
+const crossPosition = ref(0)
+const crossBarState = { totalHeight: crossTotal, position: crossPosition, landmarkTiers: ref<number[][]>([]) }
+/** The cross bar is shown: the content is wider (taller, on a horizontal list) than the viewport. */
+const hasCrossOverflow = ref(false)
+/** The cross bar lies across a vertical list and starts at the right in a right-to-left viewport. */
+const isCrossReversed = computed(() => !isHorizontal && isRightToLeft.value)
+function crossScroll(viewport: HTMLElement): number {
+  if (isHorizontal) return viewport.scrollTop
+  return isRightToLeft.value ? -viewport.scrollLeft : viewport.scrollLeft
+}
+function setCrossScroll(viewport: HTMLElement, position: number) {
+  if (isHorizontal) viewport.scrollTop = position
+  else viewport.scrollLeft = isRightToLeft.value ? -position : position
+}
+onMounted(() => { readDirection(); syncCrossBar() })
+function syncCrossBar() {
+  const viewport = viewportElement.value
+  if (!viewport || !props.crossScrollbar) return
+  const total = isHorizontal ? viewport.scrollHeight : viewport.scrollWidth
+  const client = isHorizontal ? viewport.clientHeight : viewport.clientWidth
+  crossTotal.value = total
+  crossPosition.value = Math.round(crossScroll(viewport))
+  hasCrossOverflow.value = total > client + 1
+}
+function onCrossSeek(position: number) {
+  const viewport = viewportElement.value
+  if (viewport) setCrossScroll(viewport, position)
+}
+// A press on the cross bar's track pages toward the pointer, a viewport at a time, as a native bar does.
+let crossHeldTarget: number | null = null
+function onCrossTrackHold(position: number) { crossHeldTarget = position }
+function onCrossTrackStep() {
+  const viewport = viewportElement.value
+  if (crossHeldTarget == null || !viewport) return
+  const page = (isHorizontal ? viewport.clientHeight : viewport.clientWidth) * PAGE_FRACTION
+  const current = crossScroll(viewport)
+  const distance = crossHeldTarget - current
+  setCrossScroll(viewport, Math.abs(distance) <= page ? crossHeldTarget : current + Math.sign(distance) * page)
+  if (Math.abs(distance) <= page) crossHeldTarget = null
+}
+function onCrossTrackRelease() { crossHeldTarget = null }
+
+// A list scrolled sideways: a mouse wheel turns one way only, so it moves along the row - while
+// nothing scrolls across (zoomed in, the wheel scrolls up and down as ever; Shift + wheel or the bar go sideways).
+if (isHorizontal) {
+  useEventListener(viewportElement, 'wheel', (event: WheelEvent) => {
+    const viewport = viewportElement.value
+    if (!viewport || event.ctrlKey || event.shiftKey || event.deltaX !== 0 || event.deltaY === 0) return
+    if (viewport.scrollHeight > viewport.clientHeight + 1) return
+    event.preventDefault()
+    const delta = event.deltaMode === 1 ? event.deltaY * 40 : event.deltaMode === 2 ? event.deltaY * viewport.clientWidth : event.deltaY
+    scrollAxis.setScroll(viewport, scrollAxis.scroll(viewport) + delta)
+  }, { passive: false })
+}
 
 // ── The first window ───────────────────────────────────────────────────────────
 //
@@ -578,8 +700,9 @@ function isRowFullyVisible(index: number, options: WindowedScrollerRowVisibility
   const viewport = viewportElement.value
   const row = isRowRendered(index) ? rowElement(index) : null
   if (!viewport || !row) return false
-  const top = viewport.scrollTop + (options.topInsetPx ?? 0)
-  return row.offsetTop >= top && row.offsetTop + row.offsetHeight <= viewport.scrollTop + viewport.clientHeight
+  const scroll = scrollAxis.scroll(viewport)
+  const offset = scrollAxis.offset(row)
+  return offset >= scroll + (options.topInsetPx ?? 0) && offset + scrollAxis.size(row) <= scroll + scrollAxis.client(viewport)
 }
 
 /** Where the bar's thumb is (its target, not where its glide has got to), in viewport coordinates. Null when there is no thumb. */
@@ -590,10 +713,11 @@ function thumbRect(): WindowedScrollerThumbRect | null {
 function readFirstVisible(topInsetPx = 0, fully = false): WindowedScrollerVisibleRow | null {
   const viewport = viewportElement.value
   if (!viewport) return null
-  const index = findRowIndexAt(viewport.scrollTop + topInsetPx, fully)
+  const scroll = scrollAxis.scroll(viewport)
+  const index = findRowIndexAt(scroll + topInsetPx, fully)
   const row = index != null ? rowElement(index) : null
   if (index == null || !row) return null
-  return { index, offsetWithinRow: viewport.scrollTop - row.offsetTop }
+  return { index, offsetWithinRow: scroll - scrollAxis.offset(row) }
 }
 
 /**
@@ -683,13 +807,14 @@ async function restart(index = 0, offsetPx = 0): Promise<boolean> {
 function onReaderPush() {
   const viewport = viewportElement.value
   if (!viewport) return
-  const isAtMountedTop = viewport.scrollTop <= 0 && windowStart.value > 0
-  const isAtMountedBottom = viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1 && windowEnd.value < props.count
+  const scroll = scrollAxis.scroll(viewport)
+  const isAtMountedTop = scroll <= 0 && windowStart.value > 0
+  const isAtMountedBottom = scroll >= scrollAxis.scrollSize(viewport) - scrollAxis.client(viewport) - 1 && windowEnd.value < props.count
   if (isAtMountedTop || isAtMountedBottom) fill()
 }
 
 /** Keys that scroll the viewport natively (Home/End are landings of their own). */
-const SCROLLING_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' '])
+const SCROLLING_KEYS = new Set(isHorizontal ? ['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', ' '] : ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' '])
 
 function onViewportKeydown(event: KeyboardEvent) {
   // Plain Home/End too: natively they would reach the ends of the mounted window,
@@ -702,7 +827,7 @@ function onViewportKeydown(event: KeyboardEvent) {
     // Landing aligns the last row's bottom to the viewport's; the end padding lies below it.
     void landOn(props.count - 1, { align: 'end' }, true).then(() => {
       const viewport = viewportElement.value
-      if (props.endPaddingEm && viewport) viewport.scrollTop = viewport.scrollHeight
+      if (props.endPaddingEm && viewport) scrollAxis.setScroll(viewport, scrollAxis.scrollSize(viewport))
     })
   } else if (SCROLLING_KEYS.has(event.key)) {
     onReaderPush()
@@ -729,12 +854,12 @@ function revealIndex(index: number, options: WindowedScrollerRevealOptions = {})
   if (isRowFullyVisible(index, { topInsetPx: inset })) return
   const row = isRowRendered(index) ? rowElement(index) : null
   if (row && !options.landMounted) {
-    row.scrollIntoView({ block: 'nearest' })
+    row.scrollIntoView(isHorizontal ? { inline: 'nearest', block: 'nearest' } : { block: 'nearest' })
     return
   }
   const viewport = viewportElement.value
   const isAbove = row && viewport
-    ? row.offsetTop < viewport.scrollTop + inset
+    ? scrollAxis.offset(row) < scrollAxis.scroll(viewport) + inset
     : index < (readFirstVisible(inset)?.index ?? renderedRange.value.start)
   void scrollToIndex(index, isAbove ? { align: 'start', offsetPx: -inset } : { align: 'end' })
 }
@@ -759,10 +884,16 @@ defineExpose({
 </script>
 
 <template>
-  <div class="windowed-scroller" @wheel.passive="onReaderPush" @touchmove.passive="onReaderPush">
+  <div
+    class="windowed-scroller"
+    :class="{ 'is-horizontal': isHorizontal }"
+    @wheel.passive="onReaderPush"
+    @touchmove.passive="onReaderPush"
+  >
     <div
       ref="viewportElement"
       class="windowed-scroller-viewport"
+      :class="{ 'is-snapping': snap }"
       v-bind="$attrs"
       @scroll="onViewportScroll"
       @scrollend="onViewportScrollEnd"
@@ -771,14 +902,14 @@ defineExpose({
       <div
         ref="contentElement"
         class="windowed-scroller-content"
-        :style="endPaddingEm && windowEnd >= count ? { paddingBottom: `${endPaddingEm}em` } : undefined"
+        :style="endPaddingEm && windowEnd >= count ? { [isHorizontal ? 'paddingInlineEnd' : 'paddingBottom']: `${endPaddingEm}em` } : undefined"
       >
-        <div v-if="placeholderTopPx > 0" class="windowed-scroller-placeholder" :style="{ height: `${placeholderTopPx}px` }" aria-hidden="true" />
+        <div v-if="placeholderTopPx > 0" class="windowed-scroller-placeholder" :style="{ [isHorizontal ? 'width' : 'height']: `${placeholderTopPx}px` }" aria-hidden="true" />
         <template v-for="group in renderedGroups" :key="group.key">
           <div
             v-if="group.kind === 'block'"
             :ref="(element: Element | ComponentPublicInstance | null) => setRowElement(group.index, element)"
-            :data-index="group.index"
+            v-bind="rowIndexAttributes(group.index)"
             class="windowed-scroller-row"
             :class="{ 'pinned-out-of-window': group.pinned }"
           >
@@ -793,7 +924,7 @@ defineExpose({
             <template v-for="index in group.indexes" :key="index">
               <span
                 :ref="(element: Element | ComponentPublicInstance | null) => setRowElement(index, element)"
-                :data-index="index"
+                v-bind="rowIndexAttributes(index)"
                 class="windowed-scroller-row"
               >
                 <slot name="row" :index="index" kind="inline" />
@@ -801,7 +932,7 @@ defineExpose({
             </template>
           </div>
         </template>
-        <div v-if="placeholderBottomPx > 0" class="windowed-scroller-placeholder" :style="{ height: `${placeholderBottomPx}px` }" aria-hidden="true" />
+        <div v-if="placeholderBottomPx > 0" class="windowed-scroller-placeholder" :style="{ [isHorizontal ? 'width' : 'height']: `${placeholderBottomPx}px` }" aria-hidden="true" />
       </div>
     </div>
     <div v-if="isOpeningSlow" class="windowed-scroller-opening">
@@ -814,25 +945,51 @@ defineExpose({
          this whole row list re-render on every scroll tick and resize frame. -->
     <WindowedScrollerBar
       ref="barReference"
+      class="windowed-scroller-main-bar"
       :bar-state="bar"
       :viewport="viewportElement"
       :thin="thin"
+      :horizontal="isHorizontal"
+      :reversed="isHorizontal && isRightToLeft"
       @pointerdown="onBarPointerDown"
       @seek="bar.seek"
       @track-hold="onTrackHold"
       @track-step="onTrackStep"
       @track-release="onTrackRelease"
     />
+    <!-- Across the axis: plain native scrolling; its own bar only while the content overflows that way. -->
+    <WindowedScrollerBar
+      v-if="crossScrollbar && hasCrossOverflow"
+      class="windowed-scroller-cross-bar"
+      :bar-state="crossBarState"
+      :viewport="viewportElement"
+      :thin="thin"
+      :horizontal="!isHorizontal"
+      :reversed="isCrossReversed"
+      @seek="onCrossSeek"
+      @track-hold="onCrossTrackHold"
+      @track-step="onCrossTrackStep"
+      @track-release="onCrossTrackRelease"
+    />
   </div>
 </template>
 
 <style scoped>
+/* The viewport, the bar beside it (below it, on a horizontal list) and, when the content overflows across, a bar
+   across it: a grid, so the viewport stays the scroller's first child. */
 .windowed-scroller {
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   min-height: 0;
 }
+.windowed-scroller > .windowed-scroller-viewport { grid-area: 1 / 1; }
+.windowed-scroller > .windowed-scroller-main-bar { grid-area: 1 / 2 / 3 / 3; }
+.windowed-scroller > .windowed-scroller-cross-bar { grid-area: 2 / 1; }
+.windowed-scroller.is-horizontal > .windowed-scroller-main-bar { grid-area: 2 / 1 / 3 / 3; }
+.windowed-scroller.is-horizontal > .windowed-scroller-cross-bar { grid-area: 1 / 2; }
 /* Over the (empty) viewport while a scroller created deep in its list waits for its start row. */
 .windowed-scroller-opening {
   position: absolute;
@@ -858,9 +1015,8 @@ defineExpose({
   to { transform: rotate(360deg); }
 }
 .windowed-scroller-viewport {
-  flex: 1 1 auto;
   min-width: 0;
-  height: 100%;
+  min-height: 0;
   overflow-y: auto;
   /* The scroller anchors the reader's row itself — see useWindowedScrollerWindow. */
   overflow-anchor: none;
@@ -875,6 +1031,27 @@ defineExpose({
      this element and move every row relative to the viewport without changing
      their offsetTop — the one shift the anchor could not see. */
   display: flow-root;
+}
+/* Side by side, in the viewport's writing direction; as wide as the rows, which keep their own sizes. */
+.windowed-scroller.is-horizontal > .windowed-scroller-viewport {
+  overflow-x: auto;
+}
+.windowed-scroller.is-horizontal .windowed-scroller-content {
+  display: flex;
+  align-items: flex-start;
+  width: max-content;
+}
+.windowed-scroller.is-horizontal .windowed-scroller-content > * {
+  flex: none;
+}
+.windowed-scroller-viewport.is-snapping {
+  scroll-snap-type: y proximity;
+}
+.windowed-scroller.is-horizontal > .windowed-scroller-viewport.is-snapping {
+  scroll-snap-type: x proximity;
+}
+.windowed-scroller-viewport.is-snapping > .windowed-scroller-content > .windowed-scroller-row {
+  scroll-snap-align: start;
 }
 /* NOT positioned, whatever class the caller gives it (a column look may set
    `position: relative`): every row's offsetTop must be measured against the

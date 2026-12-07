@@ -53,13 +53,13 @@ async function wheel(page, x, y, times) {
   }
 }
 
-async function test(name, body) {
+async function test(name, body, query = '') {
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   try {
-    await page.goto(url)
-    await page.waitForFunction(() => document.querySelectorAll('.windowed-scroller-row').length > 5, null, { timeout: 30000 })
+    await page.goto(url + query)
+    await page.waitForFunction(() => document.querySelectorAll('.windowed-scroller-row').length > (location.search.includes('tall=1') ? 1 : 5), null, { timeout: 30000 })
     const { pass, detail } = await body(page)
     const ok = pass && errors.length === 0
     if (!ok) failed++
@@ -159,6 +159,42 @@ try {
     const after = await state(page)
     return { pass: after.last > 200 && after.first > 100, detail: `rows ${after.first}-${after.last}, requests ${after.requests}` }
   })
+
+  // Across: the rows side by side, starting at the right of a right-to-left viewport.
+  const sideways = (page) => page.evaluate(() => {
+    const viewport = document.querySelector('#viewport')
+    const box = viewport.getBoundingClientRect()
+    // the row whose right edge is nearest the viewport's right edge without being past it
+    const rows = [...viewport.querySelectorAll('.windowed-scroller-row')].map((row) => ({ index: Number(row.dataset.index), rect: row.getBoundingClientRect() }))
+    const first = rows.filter((row) => row.rect.right > box.left && row.rect.left < box.right).sort((a, b) => b.rect.right - a.rect.right)[0]
+    return { scrollLeft: viewport.scrollLeft, first: first?.index ?? -1, firstRightGap: first ? Math.round(box.right - first.rect.right) : null, last: Math.max(...rows.map((row) => row.index)) }
+  })
+
+  await test('across, right to left: a vertical wheel moves along the row and grows the window', async (page) => {
+    const before = await sideways(page)
+    await wheel(page, 300, 300, 30)
+    const after = await sideways(page)
+    return {
+      pass: before.first === 0 && before.firstRightGap === 0 && after.scrollLeft < -1000 && after.last > before.last,
+      detail: `first row ${before.first} at the right edge (${before.firstRightGap}px); scrollLeft ${after.scrollLeft}, last row ${before.last} -> ${after.last}`,
+    }
+  }, '?axis=horizontal&dir=rtl')
+
+  await test('across, right to left: a jump lands its row at the right edge', async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 10)
+    const landed = await sideways(page)
+    return { pass: landed.first === 5000 && Math.abs(landed.firstRightGap) <= 1, detail: `first row ${landed.first}, ${landed.firstRightGap}px from the right edge` }
+  }, '?axis=horizontal&dir=rtl')
+
+  await test('rows of known size: a jump mounts the rows covering a few screens, not a fixed count', async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 10)
+    const rows = await page.evaluate(() => [...document.querySelectorAll('.windowed-scroller-row')].map((row) => Number(row.dataset.index)))
+    await wheel(page, 450, 350, 6)
+    const after = await page.evaluate(() => document.querySelectorAll('.windowed-scroller-row').length)
+    return { pass: rows.includes(5000) && rows.length <= 6 && after <= 8, detail: `rows ${rows[0]}-${rows.at(-1)} (${rows.length}); after scrolling ${after} mounted` }
+  }, '?tall=1')
 } finally {
   await browser.close()
   await server.close()

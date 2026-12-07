@@ -33,16 +33,31 @@ export function useElementResizeObserver(target: Target, callback: ResizeObserve
 
 /** @internal An element's content-box height, kept current by useElementResizeObserver. */
 export function useElementHeight(target: Target) {
-  const height = ref(0)
+  return useElementExtent(target, () => false)
+}
+
+/** @internal An element's content-box extent - its width when `horizontal()`, else its height - kept current. */
+export function useElementExtent(target: Target, horizontal: () => boolean) {
+  const extent = ref(0)
+  let width = 0
+  let height = 0
+  const show = () => { extent.value = horizontal() ? width : height }
   watch(
     () => toValue(target),
     (element) => {
-      height.value = element && 'offsetHeight' in element ? (element as HTMLElement).offsetHeight : 0 // as VueUse seeds it, until the first observation
+      // as VueUse seeds it, until the first observation
+      width = element && 'offsetWidth' in element ? (element as HTMLElement).offsetWidth : 0
+      height = element && 'offsetHeight' in element ? (element as HTMLElement).offsetHeight : 0
+      show()
     },
     { immediate: true, flush: 'post' },
   )
+  watch(horizontal, show)
   useElementResizeObserver(target, ([entry]) => {
-    if (entry) height.value = entry.contentRect.height
+    if (!entry) return
+    width = entry.contentRect.width
+    height = entry.contentRect.height
+    show()
   })
-  return height
+  return extent
 }

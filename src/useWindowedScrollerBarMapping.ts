@@ -27,11 +27,15 @@
  * - One average, from the mounted rows, smoothed: the fallback while the weights
  *   have not arrived, when the list has none, or until enough rows are measured.
  *
+ * Neither when the list knows its rows' sizes outright (`rowSizes`: pages, fixed-size
+ * cards): the bar then sums those, and its positions are exact.
+ *
  * The same position space carries the scroller's landmarks (section starts, as row
  * indexes) to the bar, which gives each a minimum span of track.
  */
 import { ref, type Ref } from 'vue'
 import type { WindowedScrollerFlowPlan } from './windowedScrollerFlowPlan'
+import { createScrollAxis, type ScrollAxis } from './windowedScrollerAxis'
 
 export interface WindowedScrollerBarMappingOptions {
   count: () => number
@@ -55,6 +59,13 @@ export interface WindowedScrollerBarMappingOptions {
    * estimate.
    */
   flowPlan?: () => WindowedScrollerFlowPlan
+  /**
+   * Each row's exact size along the axis (px), `count` long, when the list knows them (pages, fixed-size
+   * cards): the bar sums these instead of estimating. Ignored when not `count` long.
+   */
+  rowSizes?: () => ArrayLike<number> | null | undefined
+  /** The axis the rows are listed along. Vertical when omitted. */
+  axis?: ScrollAxis
 }
 
 /** How much of each fresh window average flows into the average estimate. */
@@ -89,6 +100,7 @@ interface WeightCalibration {
 }
 
 export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappingOptions) {
+  const axis = options.axis ?? createScrollAxis('vertical')
   /** The estimated height of the whole list. */
   const totalHeight = ref(0)
   /** Where the bar should be scrolled to for the viewport's current position. */
@@ -179,7 +191,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
     let isReset = false
     const viewport = options.viewport()
     if (!viewport) return false
-    const width = viewport.clientWidth
+    const width = axis.crossClient(viewport)
     const fontSize = getComputedStyle(viewport).fontSize
     if (!measuredRows || measuredWeights !== weights || width !== measuredWidth || fontSize !== measuredFontSize) {
       resetMeasurements(weights, width, fontSize)
@@ -193,7 +205,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
       const next = options.rowElement(index + 1)
       if (!row || !next) continue
       seen[index] = 1
-      const extent = next.offsetTop - row.offsetTop
+      const extent = axis.offset(next) - axis.offset(row)
       if (isRenderedFlowing(row)) {
         flowSumWeight += weights[index]!
         flowSumExtent += extent
@@ -291,8 +303,36 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
     appliedCalibration = applied
   }
 
+  /** The rows' exact sizes, when the list gives them (`count` long). */
+  function usableSizes(): ArrayLike<number> | null {
+    const sizes = options.rowSizes?.()
+    return sizes && sizes.length === options.count() ? sizes : null
+  }
+
+  /** Exact sizes: the sums are theirs, rebuilt only when the list hands over new sizes. */
+  function applyExactSizes(sizes: ArrayLike<number>) {
+    if (prefixSums && prefixSumsWeights === sizes && !appliedCalibration) return
+    const count = sizes.length
+    const sums = new Float64Array(count + 1)
+    let total = 0
+    for (let index = 0; index < count; index++) {
+      sums[index] = total
+      total += sizes[index]!
+    }
+    sums[count] = total
+    prefixSums = sums
+    prefixSumsWeights = sizes
+    prefixSumsPlan = null
+    appliedCalibration = null
+  }
+
   /** Fits on a new window and rebuilds the sums once the fit has drifted enough. */
   function updateWeightEstimate() {
+    const sizes = usableSizes()
+    if (sizes) {
+      applyExactSizes(sizes)
+      return
+    }
     const weights = usableWeights()
     if (!weights) {
       prefixSums = null
@@ -342,7 +382,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
     const first = options.rowElement(options.windowStart.value)
     const last = options.rowElement(options.windowEnd.value - 1)
     if (!first || !last) return
-    const average = (last.offsetTop + last.offsetHeight - first.offsetTop) / rows
+    const average = (axis.offset(last) + axis.size(last) - axis.offset(first)) / rows
     if (!(average > 0)) return
     estimatedRowHeight = estimatedRowHeight
       ? estimatedRowHeight + (average - estimatedRowHeight) * ESTIMATE_SMOOTHING
@@ -383,11 +423,11 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
     let index: number
     if (!viewport || target < above) {
       index = indexAtEstimatedTop(target)
-    } else if (target < above + viewport.scrollHeight) {
+    } else if (target < above + axis.scrollSize(viewport)) {
       index = options.findRowIndexAt(target - above, false) ?? options.windowStart.value
     } else {
       const end = options.windowEnd.value
-      const belowWindow = target - above - viewport.scrollHeight
+      const belowWindow = target - above - axis.scrollSize(viewport)
       index = prefixSums
         ? rowAtEstimatedTop(prefixSums, prefixSums[end]! + belowWindow)
         : end + Math.round(belowWindow / estimatedRowHeight)
@@ -462,7 +502,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
         if (index < start) position = estimates[k]!
         else {
           const row = index < end ? options.rowElement(index) : null
-          position = row ? above + row.offsetTop : estimates[k]! + shiftBelow
+          position = row ? above + axis.offset(row) : estimates[k]! + shiftBelow
         }
         positions[k] = position
         if (!tierChanged && before![k] !== position) tierChanged = true
@@ -480,11 +520,15 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
     if (!viewport) return
     const start = options.windowStart.value
     const end = options.windowEnd.value
-    const scrollHeight = viewport.scrollHeight
+    const scrollHeight = axis.scrollSize(viewport)
     const windowChanged = start !== syncedWindowStart || end !== syncedWindowEnd || scrollHeight !== syncedScrollHeight
     if (windowChanged) {
       updateAverageEstimate()
       updateWeightEstimate()
+    } else {
+      // Exact sizes handed over anew (a zoom, rows added beyond the window) are taken at once.
+      const sizes = usableSizes()
+      if (sizes && sizes !== prefixSumsWeights) applyExactSizes(sizes)
     }
     if (!estimatedRowHeight && !prefixSums) {
       // Nothing to estimate from yet (no rows mounted): try again on the next call.
@@ -504,7 +548,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
       totalHeight.value = Math.round(above + scrollHeight + estimatedHeightBetween(end, count))
       syncLandmarkPositions(tiers, start, end, above + scrollHeight - estimatedHeightBefore(end))
     }
-    position.value = pendingPosition ?? Math.round(above + viewport.scrollTop)
+    position.value = pendingPosition ?? Math.round(above + axis.scroll(viewport))
   }
 
   // Seeks outside the window land the scroller, which is asynchronous (rows are
@@ -540,12 +584,14 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
     if (!viewport || (!estimatedRowHeight && !prefixSums)) return
     const above = pixelsAboveWindow()
     const count = options.count()
-    const liveMax = above + viewport.scrollHeight - viewport.clientHeight
+    const scrollSize = axis.scrollSize(viewport)
+    const client = axis.client(viewport)
+    const liveMax = above + scrollSize - client
     // The track's ends are the list's REAL ends, never an estimated row near them:
     // the estimate below the window is only that, and a seek to "the last pixel"
     // through it lands rows short of the end — then re-estimates, and the thumb
     // creeps while the reader holds it there.
-    const totalMax = above + viewport.scrollHeight + estimatedHeightBetween(options.windowEnd.value, count) - viewport.clientHeight
+    const totalMax = above + scrollSize + estimatedHeightBetween(options.windowEnd.value, count) - client
     // Top first: on a list that barely scrolls the two ends meet, and a seek to 0
     // must not land at the bottom.
     const atTop = barTop <= 0
@@ -554,14 +600,14 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
       pendingIndex = null
       pendingPosition = null
       options.cancelLanding?.()
-      viewport.scrollTop = viewport.scrollHeight
+      axis.setScroll(viewport, scrollSize)
       return
     }
     if (atTop && options.windowStart.value === 0) {
       pendingIndex = null
       pendingPosition = null
       options.cancelLanding?.()
-      viewport.scrollTop = 0
+      axis.setScroll(viewport, 0)
       return
     }
     if (!atBottom && !atTop && barTop >= above && barTop <= liveMax) {
@@ -570,7 +616,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
       pendingIndex = null
       pendingPosition = null
       options.cancelLanding?.()
-      viewport.scrollTop = barTop - above
+      axis.setScroll(viewport, barTop - above)
       return
     }
     pendingIndex = atBottom ? count - 1 : atTop ? 0 : indexForPosition(barTop)

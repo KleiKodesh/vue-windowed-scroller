@@ -80,3 +80,50 @@ describe('useWindowedScrollerBarMapping.syncFromViewport', () => {
     expect(mapping.landmarkTiers.value).toBe(empty)
   })
 })
+
+describe('useWindowedScrollerBarMapping rowSizes', () => {
+  /** Rows of known, unequal sizes (a page every 1000 px, a spread of two every tenth row) with [start, end) mounted. */
+  function makeSizedList(count: number, start: number, end: number) {
+    let sizes: Float64Array = Float64Array.from({ length: count }, (_, index) => (index % 10 === 0 ? 2000 : 1000))
+    const offsetOf = (index: number) => { let top = 0; for (let k = start; k < index; k++) top += sizes[k]!; return top }
+    const viewport = { scrollTop: 0, scrollHeight: offsetOf(end), clientHeight: 800, clientWidth: 600 }
+    const windowStart = ref(start)
+    const windowEnd = ref(end)
+    const mapping = useWindowedScrollerBarMapping({
+      count: () => count,
+      viewport: () => viewport as unknown as HTMLElement,
+      windowStart,
+      windowEnd,
+      rowElement: (index) =>
+        index >= windowStart.value && index < windowEnd.value
+          ? ({ offsetTop: offsetOf(index), offsetHeight: sizes[index]! } as HTMLElement)
+          : null,
+      findRowIndexAt: () => windowStart.value,
+      landAt: async () => {},
+      landmarkTiers: () => [],
+      rowWeights: () => null,
+      rowSizes: () => sizes,
+    })
+    return { viewport, mapping, setSizes: (next: Float64Array) => { sizes = next } }
+  }
+
+  it('sums the exact sizes: the total and the rows outside the window are where they really are', () => {
+    const { mapping } = makeSizedList(100, 40, 50)
+    mapping.syncFromViewport()
+    // 10 rows of 2000 and 90 of 1000
+    expect(mapping.totalHeight.value).toBe(110_000)
+    // rows 0..39: 4 of 2000 and 36 of 1000 above the window
+    expect(mapping.position.value).toBe(44_000)
+    // below the window: row 50 (2000 px) then 51 (1000 px); 3500 px past the window is in row 52
+    expect(mapping.indexForPosition(44_000 + 11_000 + 3_500)).toBe(52)
+  })
+
+  it('takes new sizes (a zoom) without the window moving', () => {
+    const { viewport, mapping, setSizes } = makeSizedList(100, 40, 50)
+    mapping.syncFromViewport()
+    setSizes(new Float64Array(100).fill(500))
+    viewport.scrollTop = 1
+    mapping.syncFromViewport()
+    expect(mapping.position.value).toBe(40 * 500 + 1)
+  })
+})

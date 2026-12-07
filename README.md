@@ -21,6 +21,7 @@ boxes at estimated offsets. So:
 - **The scrollbar is for the whole list,** not the mounted window: drawn beside the
   viewport like a native bar, with optional landmarks (chapter starts get enough track
   to point at) and per-row size weights for an accurate thumb.
+- **Either axis.** Rows go down, or side by side (`axis="horizontal"`), right to left included.
 - **Flow mode** runs rows on as paragraphs (a book's lines as running text) without
   ever re-wrapping what is on screen.
 
@@ -82,6 +83,11 @@ go to the scrolling viewport element.
 | `paragraphClass` | `string` | Flow mode: class for the paragraph element. |
 | `thin` | `boolean` | A thin scrollbar. |
 | `endPaddingEm` | `number` | Space after the last row, in em. |
+| `axis` | `'vertical' \| 'horizontal'` | `horizontal` lists the rows side by side, in the viewport's writing direction (a right-to-left viewport starts at the right); the bar lies below, and a vertical wheel moves along the row while nothing scrolls across. Rows mode only. Read once. Default `vertical`. |
+| `rowSizes` | `ArrayLike<number>` | Each row's exact size along the axis in px, `count` long (pages, fixed-size cards): the scrollbar sums these instead of estimating, and a jump mounts only the rows that cover a few screens (tall rows: a few, not dozens). Hand over a new array when a size changes. |
+| `snap` | `boolean` | The viewport comes to rest with a row's start at its start (CSS scroll snapping, proximity). |
+| `crossScrollbar` | `boolean` | Content wider than the viewport (taller, on a horizontal list) - a zoomed-in page - gets its own bar across while it overflows. |
+| `rowIndexAttribute` | `string \| null` | The attribute each row element carries its index in (default `data-index`), to find a row from a node inside it; `null` for none, when the rows' own content uses that attribute. |
 
 ## Slots
 

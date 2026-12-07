@@ -26,12 +26,18 @@
  * synchronously, before anything else observes the new layout.
  */
 import { nextTick, ref } from 'vue'
+import { createScrollAxis, type ScrollAxis } from './windowedScrollerAxis'
 
-/** Rows mounted above / below the target when the window is rebuilt around a jump. */
+/**
+ * Rows mounted above / below the target when the window is rebuilt around a jump - at most: rows of known
+ * size (rowSize) are mounted only as far as they cover the extension edge (above) and a screen plus the edge
+ * (below), so a list of tall rows (pages) mounts a few, not dozens.
+ */
 const ROWS_ABOVE_ON_REBUILD = 12
 const ROWS_BELOW_ON_REBUILD = 36
 /**
- * Rows added per extension step — small, so a step is a cheap patch. A fast scroll
+ * Rows added per extension step — small, so a step is a cheap patch: at most this many, and only as many
+ * as cover the extension edge at the mounted rows' average size (tall rows: a few). A fast scroll
  * that has already eaten into the edge gets more: enough rows to cover the shortfall
  * at the mounted rows' average height, so the window keeps ahead of a fling instead
  * of the native scroll clamping at the end of the mounted content.
@@ -66,6 +72,10 @@ export interface WindowedScrollerWindowOptions {
    * row its own block when omitted.
    */
   blockRange?: (index: number) => readonly [number, number]
+  /** The axis the rows are listed along (windowedScrollerAxis.ts). Vertical when omitted. */
+  axis?: ScrollAxis
+  /** A row's exact size along the axis when the list knows it (the scroller's rowSizes), else null. */
+  rowSize?: (index: number) => number | null
 }
 
 export interface WindowedScrollerLandingOptions {
@@ -76,6 +86,7 @@ export interface WindowedScrollerLandingOptions {
 }
 
 export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions) {
+  const axis = options.axis ?? createScrollAxis('vertical')
   const windowStart = ref(0)
   const windowEnd = ref(0)
   /** Blank space (px) standing in below / above the window for rows being fetched - see extend. */
@@ -170,7 +181,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       const middle = (low + high) >> 1
       const row = options.rowElement(middle)
       if (!row) return null
-      const rowIsAbove = fully ? row.offsetTop < top : row.offsetTop + row.offsetHeight <= top
+      const rowIsAbove = fully ? axis.offset(row) < top : axis.offset(row) + axis.size(row) <= top
       if (rowIsAbove) low = middle + 1
       else high = middle
     }
@@ -192,7 +203,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   function isViewportAtListEnd(viewport: HTMLElement) {
     // A list at the very top is never "at its end": while its rows still fit the viewport (a search streaming in its first
     // hits) top and bottom coincide, and holding the "end" would drag the view down with every row that arrives.
-    return viewport.scrollTop > 0 && windowEnd.value >= options.count() && viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1
+    const scroll = axis.scroll(viewport)
+    return scroll > 0 && windowEnd.value >= options.count() && scroll >= axis.scrollSize(viewport) - axis.client(viewport) - 1
   }
 
   /**
@@ -201,7 +213,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * fractional heights, and the row above showed as a 1 px sliver at the top.
    */
   function measuredTop(viewport: HTMLElement, row: HTMLElement): number {
-    return row.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop
+    return axis.rectStart(row.getBoundingClientRect(), viewport.getBoundingClientRect()) + axis.scroll(viewport)
   }
 
   /**
@@ -215,14 +227,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewport = options.viewport()
     if (!viewport) return
     isPinnedToEnd = isViewportAtListEnd(viewport)
-    const index = findRowIndexAt(viewport.scrollTop, false)
+    const scroll = axis.scroll(viewport)
+    const index = findRowIndexAt(scroll, false)
     const row = index != null ? options.rowElement(index) : null
     if (row && index != null) {
       // The scroll our own hold set is not the reader moving: keep the same words
       // anchored, or each hold would hand the anchor to whichever character the
       // re-wrap left at the top, and the reader's words would walk a line per step.
-      const isOwnHold = viewport.scrollTop === heldScrollTop && textAnchor != null && row.contains(textAnchor.node)
-      anchor = { index, offsetTop: measuredTop(viewport, row), offsetHeight: row.offsetHeight, scrollTop: viewport.scrollTop }
+      const isOwnHold = scroll === heldScrollTop && textAnchor != null && row.contains(textAnchor.node)
+      anchor = { index, offsetTop: measuredTop(viewport, row), offsetHeight: axis.size(row), scrollTop: scroll }
       if (!isOwnHold) textAnchor = findTextAnchor(viewport, row)
     }
   }
@@ -259,8 +272,12 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     return rect && (rect.height > 0 || rect.width > 0) ? rect.top : null
   }
 
-  /** The first text line that starts inside the viewport — one the reader can see, not one cut off above. */
+  /**
+   * The first text line that starts inside the viewport — one the reader can see, not one cut off above. A list
+   * across (rows side by side) holds rows, not lines: none there.
+   */
   function findTextAnchor(viewport: HTMLElement, row: HTMLElement) {
+    if (axis.isHorizontal) return null
     const box = viewport.getBoundingClientRect()
     const rowBox = row.getBoundingClientRect()
     const bottom = Math.min(box.bottom, rowBox.bottom)
@@ -309,20 +326,20 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewport = options.viewport()
     if (!viewport) return
     if (isPinnedToEnd && windowEnd.value >= options.count()) {
-      viewport.scrollTop = viewport.scrollHeight
-      heldScrollTop = viewport.scrollTop
+      axis.setScroll(viewport, axis.scrollSize(viewport))
+      heldScrollTop = axis.scroll(viewport)
       rememberAnchor()
       return
     }
     if (!anchor) return
     const row = options.rowElement(anchor.index)
     if (!row) return
-    const height = row.offsetHeight
+    const height = axis.size(row)
     // A re-wrapped row: hold the reader's words, not a pixel offset into the row.
     if (height !== anchor.offsetHeight && holdTextAnchor(viewport, row)) {
       anchor.offsetTop = measuredTop(viewport, row)
       anchor.offsetHeight = height
-      anchor.scrollTop = viewport.scrollTop
+      anchor.scrollTop = axis.scroll(viewport)
       return
     }
     const offsetInto = anchor.scrollTop - anchor.offsetTop
@@ -331,11 +348,11 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       : offsetInto
     const top = measuredTop(viewport, row)
     const expected = Math.max(0, Math.round(top + scaled))
-    if (viewport.scrollTop !== expected) viewport.scrollTop = expected
-    heldScrollTop = viewport.scrollTop
+    if (axis.scroll(viewport) !== expected) axis.setScroll(viewport, expected)
+    heldScrollTop = axis.scroll(viewport)
     anchor.offsetTop = measuredTop(viewport, row)
     anchor.offsetHeight = height
-    anchor.scrollTop = viewport.scrollTop
+    anchor.scrollTop = heldScrollTop
   }
 
   /**
@@ -350,13 +367,13 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const row = options.rowElement(anchor.index)
     if (!row) return
     const delta = Math.round(measuredTop(viewport, row) - anchor.offsetTop)
-    if (delta !== 0) viewport.scrollTop += delta
+    if (delta !== 0) axis.setScroll(viewport, axis.scroll(viewport) + delta)
   }
 
   /** The viewport is where our last hold left it - a scroll event now is that hold's, not a move. */
   function isHeldScrollTop(): boolean {
     const viewport = options.viewport()
-    return viewport != null && heldScrollTop != null && viewport.scrollTop === heldScrollTop
+    return viewport != null && heldScrollTop != null && axis.scroll(viewport) === heldScrollTop
   }
 
   // ── Landing ───────────────────────────────────────────────────────────────────
@@ -406,9 +423,11 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (count <= 0) return false
     const target = Math.max(0, Math.min(index, count - 1))
     const generation = ++landingGeneration
-    const wantEnd = Math.min(count, target + ROWS_BELOW_ON_REBUILD)
+    const viewportNow = options.viewport()
+    const edge = viewportNow ? edgePx(viewportNow) : MIN_EDGE_PX
+    const wantEnd = Math.min(count, target + rowsCovering(target, 1, edge + (viewportNow ? axis.client(viewportNow) : 0), ROWS_BELOW_ON_REBUILD))
     if (landing.fresh || !isRowInWindow(target) || !options.rowElement(target)) {
-      const start = blockStartOf(Math.max(0, target - ROWS_ABOVE_ON_REBUILD))
+      const start = blockStartOf(Math.max(0, target - rowsCovering(target - 1, -1, edge, ROWS_ABOVE_ON_REBUILD)))
       // Fetching the rows can shrink the count (a list whose length was an estimate
       // until its rows were read): a target now past the end lands on the new last
       // row instead of mounting an empty window beyond it — a blank screen.
@@ -452,17 +471,19 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     // longer fits (the row re-wrapped at another zoom or width) lands at its top
     // rather than inside the row after it.
     const requested = landing.offsetPx ?? 0
-    const offset = requested > 0 && requested >= row.offsetHeight ? 0 : requested
+    const offset = requested > 0 && requested >= axis.size(row) ? 0 : requested
     // offsetHeight is rounded down; a row of fractional height would be clipped by
     // that fraction at the bottom, so the end landing rounds the other way.
     // offsetTop is rounded too, and rows of fractional height put the target's real
     // top up to a pixel below it: the row above then showed as a 1 px sliver at the
     // top (read as "first visible"). Land on the measured top, to the nearest pixel.
-    const viewportTop = viewport.getBoundingClientRect().top
-    viewport.scrollTop =
+    const viewportRect = viewport.getBoundingClientRect()
+    const rowRect = row.getBoundingClientRect()
+    const scroll = axis.scroll(viewport)
+    axis.setScroll(viewport,
       landing.align === 'end'
-        ? Math.ceil(row.getBoundingClientRect().bottom - viewportTop + viewport.scrollTop - viewport.clientHeight + offset)
-        : Math.max(0, Math.round(row.getBoundingClientRect().top - viewportTop + viewport.scrollTop + offset))
+        ? Math.ceil(axis.rectEnd(rowRect, viewportRect) + scroll - axis.client(viewport) + offset)
+        : Math.max(0, Math.round(axis.rectStart(rowRect, viewportRect) + scroll + offset)))
     endLandingRequest(generation)
     rememberAnchor()
     fill()
@@ -522,7 +543,24 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   // ── Growing and trimming ──────────────────────────────────────────────────────
 
   function edgePx(viewport: HTMLElement) {
-    return Math.max(MIN_EDGE_PX, viewport.clientHeight)
+    return Math.max(MIN_EDGE_PX, axis.client(viewport))
+  }
+
+  /**
+   * How many rows from `from`, going `step` (1: on, -1: back), cover `px` by their exact sizes (rowSize) - at most
+   * `limit`, and `limit` when their sizes are not known. At least one.
+   */
+  function rowsCovering(from: number, step: 1 | -1, px: number, limit: number): number {
+    if (!options.rowSize) return limit
+    const count = options.count()
+    let rows = 0, covered = 0
+    for (let index = from; rows < limit && covered < px && index >= 0 && index < count; index += step) {
+      const size = options.rowSize(index)
+      if (size == null) return limit
+      covered += size
+      rows++
+    }
+    return Math.max(1, rows)
   }
 
   /**
@@ -551,15 +589,16 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const count = options.count()
     const now = performance.now()
     const elapsed = now - lastFillAt
-    scrollSpeedPxPerMs = elapsed > 0 && elapsed < 250 ? Math.abs(viewport.scrollTop - lastFillScrollTop) / elapsed : 0
+    const scroll = axis.scroll(viewport)
+    scrollSpeedPxPerMs = elapsed > 0 && elapsed < 250 ? Math.abs(scroll - lastFillScrollTop) / elapsed : 0
     lastFillAt = now
-    lastFillScrollTop = viewport.scrollTop
+    lastFillScrollTop = scroll
     const edge = edgePx(viewport)
-    const belowViewport = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+    const belowViewport = axis.scrollSize(viewport) - scroll - axis.client(viewport)
     if (windowEnd.value < count && belowViewport < edge) {
       void extend('bottom', rowsToExtend(viewport, edge - belowViewport))
-    } else if (windowStart.value > 0 && viewport.scrollTop < edge) {
-      void extend('top', rowsToExtend(viewport, edge - viewport.scrollTop))
+    } else if (windowStart.value > 0 && scroll < edge) {
+      void extend('top', rowsToExtend(viewport, edge - scroll))
     }
   }
 
@@ -574,26 +613,33 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    */
   function rowBeyondBlank(viewport: HTMLElement): number | null {
     const mounted = windowEnd.value - windowStart.value
-    const contentPx = viewport.scrollHeight - placeholdersPx()
+    const scrollSize = axis.scrollSize(viewport)
+    const scroll = axis.scroll(viewport)
+    const client = axis.client(viewport)
+    const contentPx = scrollSize - placeholdersPx()
     if (mounted <= 0 || contentPx <= 0) return null
     const averageRowPx = Math.max(1, contentPx / mounted)
-    if (placeholderBottomPx.value > 0 && viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 2) {
-      const seenBeyondPx = viewport.scrollTop + viewport.clientHeight - (placeholderTopPx.value + contentPx)
-      return Math.min(options.count() - 1, windowEnd.value + Math.ceil((Math.max(0, seenBeyondPx) + viewport.clientHeight) / averageRowPx))
+    if (placeholderBottomPx.value > 0 && scroll + client >= scrollSize - 2) {
+      const seenBeyondPx = scroll + client - (placeholderTopPx.value + contentPx)
+      return Math.min(options.count() - 1, windowEnd.value + Math.ceil((Math.max(0, seenBeyondPx) + client) / averageRowPx))
     }
-    if (placeholderTopPx.value > 0 && viewport.scrollTop <= 2) {
-      return Math.max(0, windowStart.value - Math.ceil((placeholderTopPx.value + viewport.clientHeight) / averageRowPx))
+    if (placeholderTopPx.value > 0 && scroll <= 2) {
+      return Math.max(0, windowStart.value - Math.ceil((placeholderTopPx.value + client) / averageRowPx))
     }
     return null
   }
 
-  /** EXTEND_ROWS plus whatever covers `shortfallPx` of edge already lost and the next LOOKAHEAD_MS of scrolling, at the mounted average. */
+  /**
+   * The rows covering the extension edge (at most EXTEND_ROWS) plus whatever covers `shortfallPx` of edge already lost
+   * and the next LOOKAHEAD_MS of scrolling, at the mounted average.
+   */
   function rowsToExtend(viewport: HTMLElement, shortfallPx: number): number {
     const mounted = windowEnd.value - windowStart.value
     if (mounted <= 0) return EXTEND_ROWS
-    const averageRowPx = Math.max(1, (viewport.scrollHeight - placeholdersPx()) / mounted)
+    const averageRowPx = Math.max(1, (axis.scrollSize(viewport) - placeholdersPx()) / mounted)
     const wantedPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
-    return Math.min(MAX_EXTEND_ROWS, EXTEND_ROWS + Math.ceil(wantedPx / averageRowPx))
+    const edgeRows = Math.min(EXTEND_ROWS, Math.ceil(edgePx(viewport) / averageRowPx))
+    return Math.min(MAX_EXTEND_ROWS, edgeRows + Math.ceil(wantedPx / averageRowPx))
   }
 
   /**
@@ -619,7 +665,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewportBefore = options.viewport()
     const mountedRows = endBefore - startBefore
     // Measured before any blank is added: the "did the rows add height?" check below compares with it.
-    const heightBefore = viewportBefore?.scrollHeight ?? 0
+    const heightBefore = viewportBefore ? axis.scrollSize(viewportBefore) : 0
     // The rows are asked for at once, in this very tick: the blank must not delay the request.
     const asking = options.ensureRows(addStart, addEnd)
     asking.catch(() => { /* handled where it is awaited */ })
@@ -628,7 +674,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       if (side === 'bottom') {
         placeholderBottomPx.value = estimatePx
       } else {
-        const scrollBeforeBlank = viewportBefore.scrollTop
+        const scrollBeforeBlank = axis.scroll(viewportBefore)
         placeholderTopPx.value = estimatePx
         await nextTick()
         // The blank pushes the rows down: scroll by its height so the reader stays on their row,
@@ -636,8 +682,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         // Not when the render the blank caused already did it (the update hook holds the anchor row): a
         // second shift would stack on it and throw the view to the end of the list - the first window of a
         // list opened deep, whose rows above arrive at once.
-        if (viewportBefore.scrollTop === scrollBeforeBlank) viewportBefore.scrollTop += estimatePx
-        heldScrollTop = viewportBefore.scrollTop
+        if (axis.scroll(viewportBefore) === scrollBeforeBlank) axis.setScroll(viewportBefore, scrollBeforeBlank + estimatePx)
+        heldScrollTop = axis.scroll(viewportBefore)
         rememberAnchor()
       }
     }
@@ -670,7 +716,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     await whenPatched()
     // Rows that added no height: growing on at once would mount the whole list. The
     // reader's next move asks for more.
-    if (viewport.scrollHeight === heightBefore) return
+    if (axis.scrollSize(viewport) === heightBefore) return
     // One step may not have been enough (a landing near the end of a short book, a
     // zoom-out that halved every row).
     fill()
@@ -682,24 +728,24 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
 
   /** Whole blocks only: a block goes once its last row is above the limit. */
   function trimTop(viewport: HTMLElement) {
-    const limit = viewport.scrollTop - keepPx(viewport)
+    const limit = axis.scroll(viewport) - keepPx(viewport)
     let start = windowStart.value
     while (true) {
       const end = blockEndOf(start)
       if (end >= windowEnd.value) break
       const last = options.rowElement(end - 1)
-      if (!last || last.offsetTop + last.offsetHeight >= limit) break
+      if (!last || axis.offset(last) + axis.size(last) >= limit) break
       start = end
     }
     windowStart.value = start
   }
 
   function trimBottom(viewport: HTMLElement) {
-    const limit = viewport.scrollTop + viewport.clientHeight + keepPx(viewport)
+    const limit = axis.scroll(viewport) + axis.client(viewport) + keepPx(viewport)
     let end = windowEnd.value
     while (end > windowStart.value + 1) {
       const row = options.rowElement(end - 1)
-      if (!row || row.offsetTop <= limit) break
+      if (!row || axis.offset(row) <= limit) break
       end--
     }
     windowEnd.value = end
@@ -727,7 +773,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const start = windowStart.value
     const end = windowEnd.value
     const viewport = options.viewport()
-    const readerIndex = viewport && end > start ? findRowIndexAt(viewport.scrollTop, false) : null
+    const readerIndex = viewport && end > start ? findRowIndexAt(axis.scroll(viewport), false) : null
     if (end <= at) {
       // Wholly below the window: nothing mounted moves.
     } else if (start >= changeEnd) {
@@ -752,7 +798,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         const previous = at - 1
         const row = previous >= windowStart.value ? options.rowElement(previous) : null
         anchor = row && viewport
-          ? { index: previous, offsetTop: measuredTop(viewport, row), offsetHeight: row.offsetHeight, scrollTop: viewport.scrollTop }
+          ? { index: previous, offsetTop: measuredTop(viewport, row), offsetHeight: axis.size(row), scrollTop: axis.scroll(viewport) }
           : null
       }
     }
