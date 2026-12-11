@@ -933,6 +933,9 @@ defineExpose({
           </div>
         </template>
         <div v-if="placeholderBottomPx > 0" class="windowed-scroller-placeholder" :style="{ [isHorizontal ? 'width' : 'height']: `${placeholderBottomPx}px` }" aria-hidden="true" />
+        <!-- Drawn inside the scrolled content (position: relative), so it moves with the
+             native scroll: e.g. absolutely placed boxes holding position: sticky headers. -->
+        <slot name="content" />
       </div>
     </div>
     <div v-if="isOpeningSlow" class="windowed-scroller-opening">
