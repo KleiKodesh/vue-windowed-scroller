@@ -136,6 +136,16 @@ const props = withDefaults(
      * be used; otherwise, or when omitted, the bar estimates from measured rows.
      */
     rowWeights?: ArrayLike<number>
+    /**
+     * Flow mode, for a list that does not hold every row's weight: a stretch's weight
+     * (rows `[start, end)` between two landmarks) when known, else null. An unknown stretch
+     * stays a block per row (never a giant paragraph); the list fetches the weight on demand
+     * (it learns which from these calls) and bumps `stretchWeightsRevision` when it lands.
+     * Ignored when `rowWeights` covers every row.
+     */
+    stretchWeight?: (start: number, end: number) => number | null
+    /** Bumped by the list when stretch weights arrive: the block plan is rebuilt. */
+    stretchWeightsRevision?: number
     /** `flow` runs rows on as paragraphs — see the file comment. `rows` (default) is a block per row. */
     mode?: 'rows' | 'flow'
     /**
@@ -241,9 +251,12 @@ function rowElement(index: number): HTMLElement | null {
 
 // The block plan: which rows flow and where the blocks are. Rebuilt only when
 // the list changes shape — the window composable and the bar read it per call.
-const flowPlan = computed(() =>
-  props.mode === 'flow' && !isHorizontal ? buildFlowPlan(props.count, props.landmarkTiers ?? [], props.rowWeights) : ROWS_PLAN,
-)
+const flowPlan = computed(() => {
+  void props.stretchWeightsRevision
+  return props.mode === 'flow' && !isHorizontal
+    ? buildFlowPlan(props.count, props.landmarkTiers ?? [], props.rowWeights, props.stretchWeight)
+    : ROWS_PLAN
+})
 
 function rowKind(index: number): WindowedScrollerRowKind {
   if (!flowPlan.value.isFlowRow(index)) return 'block'

@@ -388,19 +388,44 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * and nothing applied — when the rows are unavailable or a newer landing has
    * superseded this one.
    */
-  async function prepareWindow(generation: number, start: number, end: number, apply: () => void): Promise<boolean> {
+  async function prepareWindow(
+    generation: number, start: number, end: number, apply: (start: number) => void, isStartOnBlock = false,
+  ): Promise<boolean> {
     landingAskedFor = generation
     try {
       await options.ensureRows(start, end)
+      if (isStartOnBlock) start = await blockAlignedStart(start)
     } catch {
       endLandingRequest(generation)
       return false
     }
     if (generation !== landingGeneration) return false
     // Still held: landAt ends the request once the scroll is set.
-    apply()
+    apply(start)
     await whenPatched()
     return true
+  }
+
+  /**
+   * A window start chosen by blockStartOf, re-checked once its rows were asked for: the ask can
+   * teach the block plan (a stretch's weight learned with the rows) that the start lies inside a
+   * flowing block. The rest of that block is asked for too, until the start is on a block
+   * boundary, so the window never opens mid-paragraph. When the rest of the block cannot be had,
+   * the start reached so far stands (its rows are there; the next plan change - snapToBlocks - or the next upward extension aligns it). Never rejects.
+   */
+  async function blockAlignedStart(start: number): Promise<number> {
+    // A block's start is final once its stretch is known; a few rounds cover a plan still learning.
+    for (let round = 0; round < 4; round++) {
+      const blockStart = blockStartOf(start)
+      if (blockStart >= start) return start
+      try {
+        await options.ensureRows(blockStart, start)
+      } catch {
+        return start
+      }
+      start = blockStart
+    }
+    return start
   }
 
   /** Abandons any landing in flight: it will not move the view when its rows arrive. */
@@ -432,16 +457,16 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       // until its rows were read): a target now past the end lands on the new last
       // row instead of mounting an empty window beyond it — a blank screen.
       let isTargetPastEnd = false
-      const applied = await prepareWindow(generation, start, wantEnd, () => {
+      const applied = await prepareWindow(generation, start, wantEnd, (alignedStart) => {
         if (target >= options.count()) { isTargetPastEnd = true; return }
         // Nothing to hold through the rebuild: the view is leaving wherever it was. The blank of an
         // extension this landing supersedes goes too.
         clearPlaceholders()
         anchor = null
         isPinnedToEnd = false
-        windowStart.value = start
+        windowStart.value = alignedStart
         windowEnd.value = Math.min(wantEnd, options.count())
-      })
+      }, true)
       if (isTargetPastEnd) return landAt(options.count() - 1, { align: landing.align ?? 'end' })
       if (!applied) return landingNotApplied()
     } else if (windowEnd.value < wantEnd) {
@@ -656,7 +681,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const startBefore = windowStart.value
     const endBefore = windowEnd.value
     // Upward, the whole block the step reaches into comes along.
-    const addStart = side === 'bottom' ? endBefore : blockStartOf(Math.max(0, startBefore - rows))
+    let addStart = side === 'bottom' ? endBefore : blockStartOf(Math.max(0, startBefore - rows))
     const addEnd = side === 'bottom' ? Math.min(options.count(), endBefore + rows) : startBefore
     const request = beginGrowthRequest()
     // While the rows are fetched, a blank stretch the size of their estimate (mounted
@@ -689,6 +714,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     }
     try {
       await asking
+      // Upward: the block the new top reaches into may only now be known to flow (see blockAlignedStart).
+      if (side === 'top') addStart = await blockAlignedStart(addStart)
     } catch {
       clearPlaceholders()
       endGrowthRequest(request)

@@ -39,6 +39,8 @@ export function buildFlowPlan(
   count: number,
   landmarkTiers: readonly (readonly number[])[],
   rowWeights: ArrayLike<number> | null | undefined,
+  /** A stretch's weight when the list knows it, else null (see WindowedScroller's `stretchWeight`). */
+  stretchWeight?: ((start: number, end: number) => number | null) | null,
 ): WindowedScrollerFlowPlan {
   if (count <= 0) return ROWS_PLAN
   const marks = [...new Set(landmarkTiers.flat())]
@@ -48,15 +50,30 @@ export function buildFlowPlan(
   const weightOf = (index: number) => (weights ? weights[index]! : FALLBACK_ROW_WEIGHT)
 
   // Stretch k lies between marks[k - 1] and marks[k]; stretch 0 starts at row 0 and
-  // the last one runs to the end. Whether each flows is decided once, here.
+  // the last one runs to the end. With every row's weight, whether each flows is decided
+  // once, here. With stretch weights on demand it is decided when a stretch is first asked
+  // about and its weight is known; an unknown one is a block per row (and asked again).
   const stretchCount = marks.length + 1
+  const byStretch = !weights && stretchWeight ? stretchWeight : null
+  // 1 flows, 0 does not, 2 not decided yet (stretch weights on demand only).
   const flows = new Uint8Array(stretchCount)
-  for (let k = 0; k < stretchCount; k++) {
-    const start = k === 0 ? 0 : marks[k - 1]! + 1
-    const end = k < marks.length ? marks[k]! : count
-    let weight = 0
-    for (let index = start; index < end && weight <= FLOW_MAX_WEIGHT; index++) weight += weightOf(index)
-    flows[k] = weight <= FLOW_MAX_WEIGHT ? 1 : 0
+  if (byStretch) flows.fill(2)
+  else {
+    for (let k = 0; k < stretchCount; k++) {
+      const start = k === 0 ? 0 : marks[k - 1]! + 1
+      const end = k < marks.length ? marks[k]! : count
+      let weight = 0
+      for (let index = start; index < end && weight <= FLOW_MAX_WEIGHT; index++) weight += weightOf(index)
+      flows[k] = weight <= FLOW_MAX_WEIGHT ? 1 : 0
+    }
+  }
+  function stretchFlows(k: number, start: number, end: number): boolean {
+    if (flows[k] === 2) {
+      const weight = byStretch!(start, end)
+      if (weight == null) return false
+      flows[k] = weight <= FLOW_MAX_WEIGHT ? 1 : 0
+    }
+    return flows[k] === 1
   }
 
   /** The number of marks at or before `index` — the stretch after them, or the mark itself. */
@@ -84,11 +101,11 @@ export function buildFlowPlan(
   return {
     isFlowRow(index) {
       const stretch = stretchOf(index)
-      return stretch != null && flows[stretch.k] === 1
+      return stretch != null && stretchFlows(stretch.k, stretch.start, stretch.end)
     },
     blockRange(index) {
       const stretch = stretchOf(index)
-      if (!stretch || flows[stretch.k] !== 1) return [index, index + 1]
+      if (!stretch || !stretchFlows(stretch.k, stretch.start, stretch.end)) return [index, index + 1]
       return [stretch.start, stretch.end]
     },
   }
