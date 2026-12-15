@@ -213,7 +213,17 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * fractional heights, and the row above showed as a 1 px sliver at the top.
    */
   function measuredTop(viewport: HTMLElement, row: HTMLElement): number {
-    return axis.rectStart(row.getBoundingClientRect(), viewport.getBoundingClientRect()) + axis.scroll(viewport)
+    return axis.rectStart(row.getBoundingClientRect(), viewport.getBoundingClientRect()) / cssZoom(viewport) + axis.scroll(viewport)
+  }
+
+  /**
+   * The CSS `zoom` the list is drawn at (its own and its ancestors'). Client rectangles are in drawn pixels,
+   * the scroll position in unzoomed ones: a distance between rectangles is divided by this before it meets a
+   * scroll position, or a list in a page at 85% lands short by 15% of the rows mounted above the target.
+   * Browsers without `currentCSSZoom` give the rectangles unzoomed already.
+   */
+  function cssZoom(viewport: HTMLElement): number {
+    return (viewport as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom || 1
   }
 
   /**
@@ -304,7 +314,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (!text || !row.contains(text.node)) return false
     const top = textTop(text.node, text.offset)
     if (top == null) return false
-    const delta = Math.round(top - viewport.getBoundingClientRect().top - text.top)
+    const delta = Math.round((top - viewport.getBoundingClientRect().top - text.top) / cssZoom(viewport))
     if (delta !== 0) viewport.scrollTop += delta
     heldScrollTop = viewport.scrollTop
     return true
@@ -505,10 +515,11 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewportRect = viewport.getBoundingClientRect()
     const rowRect = row.getBoundingClientRect()
     const scroll = axis.scroll(viewport)
+    const zoom = cssZoom(viewport)
     axis.setScroll(viewport,
       landing.align === 'end'
-        ? Math.ceil(axis.rectEnd(rowRect, viewportRect) + scroll - axis.client(viewport) + offset)
-        : Math.max(0, Math.round(axis.rectStart(rowRect, viewportRect) + scroll + offset)))
+        ? Math.ceil(axis.rectEnd(rowRect, viewportRect) / zoom + scroll - axis.client(viewport) + offset)
+        : Math.max(0, Math.round(axis.rectStart(rowRect, viewportRect) / zoom + scroll + offset)))
     endLandingRequest(generation)
     rememberAnchor()
     fill()
