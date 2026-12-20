@@ -78,7 +78,7 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     })
     window.windowStart.value = start
     window.windowEnd.value = end
-    return window
+    return Object.assign(window, { viewport })
   }
   it('moves the whole window by the change when it lies above the window', () => {
     const window = withViewport(100, 160, 120)
@@ -140,6 +140,53 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     // the reader 4000 px down, the near side keeps 1800 px: rows ending above 2200 px (110 rows) go
     expect(window.windowStart.value).toBeGreaterThanOrEqual(200)
     expect(window.windowEnd.value).toBe(400)
+  })
+
+  it('a change starting above the window is bounded from the old start (at < start < changeEnd)', () => {
+    const window = withViewport(100, 160, 100, true)
+    // 25 rows from 80 become 65; the viewport plus its edge cover (0 + 400 + 1200) / 20 = 80 rows from the old start
+    window.replaceRows(80, 25, 65)
+    expect(window.windowStart.value).toBe(80)
+    expect(window.windowEnd.value).toBe(100 + 80)
+  })
+
+  it('never takes out a row the reader sees, whatever the average size says (mixed heights)', () => {
+    const heights = (index: number) => (index < 110 ? 20 : 200)
+    const top = (index: number) => { let y = 0; for (let i = window.windowStart.value; i < index; i++) y += heights(i); return y }
+    const viewport = {
+      scrollTop: 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }),
+      get scrollHeight() { return top(window.windowEnd.value) },
+    }
+    const window = useWindowedScrollerWindow({
+      count: () => 5_000,
+      viewport: () => viewport as unknown as HTMLElement,
+      rowElement: (index) => index >= window.windowStart.value && index < window.windowEnd.value
+        ? ({ offsetTop: top(index), offsetHeight: heights(index), getBoundingClientRect: () => ({ top: top(index) - viewport.scrollTop }) } as unknown as HTMLElement)
+        : null,
+      ensureRows: async () => {},
+    })
+    window.windowStart.value = 100
+    window.windowEnd.value = 160
+    // rows 100-109 (200 px) and 110 (200 px) fill the 400 px viewport; the average (170 px) alone would keep only 10 rows
+    window.replaceRows(130, 0, 1_000)
+    expect(window.windowEnd.value).toBeGreaterThanOrEqual(111)
+  })
+
+  it('before any layout (nothing measured) a large insert keeps the mounted count', () => {
+    const window = withViewport(100, 160, 110)
+    window.replaceRows(120, 0, 30_000)
+    expect(window.windowEnd.value - window.windowStart.value).toBe(60)
+  })
+
+  it('fill takes no rows out above while the reader scrolls (a fling, PageDown, a smooth scroll)', () => {
+    const window = withViewport(100, 400, 250, true)
+    window.fill()                                    // at rest: below is within the keep, the top is trimmed
+    const trimmedStart = window.windowStart.value
+    window.windowStart.value = 100                   // mounted again, then the reader moves 400 px at once
+    window.viewport.scrollTop += 400
+    window.fill()
+    expect(trimmedStart).toBeGreaterThan(100)
+    expect(window.windowStart.value).toBe(100)
   })
 
   it('a relayout that replaces many rows step by step keeps the mounted count (pages: no pile-up in the DOM)', () => {
