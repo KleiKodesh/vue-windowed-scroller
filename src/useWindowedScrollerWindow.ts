@@ -633,12 +633,13 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const belowViewport = axis.scrollSize(viewport) - scroll - axis.client(viewport)
     if (windowEnd.value < count && belowViewport < edge) {
       void extend('bottom', rowsToExtend(viewport, edge - belowViewport))
-    } else if (windowStart.value > 0 && scroll < edge) {
-      void extend('top', rowsToExtend(viewport, edge - scroll))
-    } else if (belowViewport > keepPx(viewport)) {
-      // nothing to grow, and more mounted below than the far side keeps (a landing's or a change's rows that turned out
-      // taller than needed): the rows past it go, as a scroll would trim them - the rows below move nothing on screen
-      trimBottom(viewport)
+    } else {
+      // nothing to grow below; more mounted there than the far side keeps (a landing's or a change's rows that turned out
+      // taller than needed): the rows past it go, as a scroll would trim them (rows below move nothing on screen)
+      if (belowViewport > keepPx(viewport)) trimBottom(viewport)
+      if (windowStart.value > 0 && scroll < edge) void extend('top', rowsToExtend(viewport, edge - scroll))
+      // and above: the rows past the near side's keep go too (the window's anchor holds the reader still, as for extend)
+      else if (scroll > keepPx(viewport)) trimTop(viewport)
     }
   }
 
