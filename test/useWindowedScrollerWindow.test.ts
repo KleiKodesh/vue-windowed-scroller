@@ -126,6 +126,14 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     expect(window.windowEnd.value - window.windowStart.value).toBeLessThanOrEqual(90)
   })
 
+  it('fill trims rows mounted far below the viewport when nothing needs to grow', () => {
+    const window = withViewport(100, 400, 170, true)
+    window.fill()
+    // the far side keeps 1.5 edges (1800 px) below the 400 px viewport at 1400 px: (1400 + 400 + 1800) / 20 = 180 rows
+    expect(window.windowEnd.value - window.windowStart.value).toBeLessThanOrEqual(182)
+    expect(window.windowStart.value).toBe(100)
+  })
+
   it('a relayout that replaces many rows step by step keeps the mounted count (pages: no pile-up in the DOM)', () => {
     const window = withViewport(100, 110, 105)
     for (let step = 0; step < 20; step++) window.replaceRows(100, 120, 150)

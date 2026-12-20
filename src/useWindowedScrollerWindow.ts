@@ -635,6 +635,10 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       void extend('bottom', rowsToExtend(viewport, edge - belowViewport))
     } else if (windowStart.value > 0 && scroll < edge) {
       void extend('top', rowsToExtend(viewport, edge - scroll))
+    } else if (belowViewport > keepPx(viewport)) {
+      // nothing to grow, and more mounted below than the far side keeps (a landing's or a change's rows that turned out
+      // taller than needed): the rows past it go, as a scroll would trim them - the rows below move nothing on screen
+      trimBottom(viewport)
     }
   }
 
