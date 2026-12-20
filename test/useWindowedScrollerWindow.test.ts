@@ -66,7 +66,7 @@ describe('useWindowedScrollerWindow landAt', () => {
 describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-list)', () => {
   function withViewport(start: number, end: number, readerRow: number, measured = false) {
     const rowHeight = 20
-    const viewport = { scrollTop: (readerRow - start) * rowHeight, scrollHeight: measured ? (end - start) * rowHeight : 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }) }
+    const viewport = { scrollTop: (readerRow - start) * rowHeight, get scrollHeight() { return measured ? (window.windowEnd.value - window.windowStart.value) * rowHeight : 0 }, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }) }
     const window = useWindowedScrollerWindow({
       count: () => 2_000,
       viewport: () => viewport as unknown as HTMLElement,

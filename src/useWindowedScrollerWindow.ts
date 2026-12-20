@@ -835,13 +835,13 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     } else {
       windowStart.value = Math.min(start, at)
       // The rows after the change stay mounted (a small tree expand keeps what the reader saw below it), but the window never
-      // holds more rows than were mounted or than cover the viewport and its edge at the mounted rows' average size, whichever
-      // is more (a large expand under the reader shows no blank space; fill grows it further as the reader goes). Without
+      // holds more rows than cover the viewport and its edge at the mounted rows' average size (before any layout: the rows
+      // mounted, plus a small insert's rows) - a large expand under the reader shows no blank space; fill grows it further as the reader goes). Without
       // that bound, a relayout that replaces rows step by step (the Pages view after a page setup change, or laying out the
       // pages around a jump) widened the window at every step, and nothing trimmed it until the reader scrolled.
       const mounted = Math.max(1, end - start)
       const covering = viewport ? rowsCoveringViewport(viewport, mounted) : null
-      const bound = windowStart.value + Math.max(mounted, covering ?? (inserted > mounted ? mounted : mounted + inserted))
+      const bound = windowStart.value + (covering ?? (inserted > mounted ? mounted : mounted + inserted))
       const newEnd = Math.min(bound, inserted > MAX_EXTEND_ROWS ? at + MAX_EXTEND_ROWS : Math.max(at + inserted, end + delta))
       windowEnd.value = Math.max(windowStart.value + 1, newEnd)
     }
