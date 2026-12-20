@@ -64,9 +64,9 @@ describe('useWindowedScrollerWindow landAt', () => {
 })
 
 describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-list)', () => {
-  function withViewport(start: number, end: number, readerRow: number) {
+  function withViewport(start: number, end: number, readerRow: number, measured = false) {
     const rowHeight = 20
-    const viewport = { scrollTop: (readerRow - start) * rowHeight, scrollHeight: 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }) }
+    const viewport = { scrollTop: (readerRow - start) * rowHeight, scrollHeight: measured ? (end - start) * rowHeight : 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }) }
     const window = useWindowedScrollerWindow({
       count: () => 2_000,
       viewport: () => viewport as unknown as HTMLElement,
@@ -109,6 +109,15 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     expect(window.windowStart.value).toBe(100)
     // as many rows as were mounted (60): fill grows it as the reader goes
     expect(window.windowEnd.value).toBe(100 + 60)
+  })
+
+  it('a large insert under the reader mounts what covers the viewport and its edge when that is more than was mounted', () => {
+    // 60 rows of 20 px mounted (1200 px), the reader 10 rows down, a 400 px viewport: the viewport plus the 1200 px edge
+    // needs (200 + 400 + 1200) / 20 = 90 rows - a tree node of 100 children opened there shows no blank space
+    const window = withViewport(100, 160, 110, true)
+    window.replaceRows(120, 0, 100)
+    expect(window.windowStart.value).toBe(100)
+    expect(window.windowEnd.value).toBe(100 + 90)
   })
 
   it('a relayout that replaces many rows step by step keeps the mounted count (pages: no pile-up in the DOM)', () => {
