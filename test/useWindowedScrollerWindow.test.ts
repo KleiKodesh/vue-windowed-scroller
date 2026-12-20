@@ -107,7 +107,14 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     const window = withViewport(100, 160, 110)
     window.replaceRows(120, 0, 30_000)
     expect(window.windowStart.value).toBe(100)
-    expect(window.windowEnd.value).toBe(120 + 300)
+    // as many rows as were mounted (60): fill grows it as the reader goes
+    expect(window.windowEnd.value).toBe(100 + 60)
+  })
+
+  it('a relayout that replaces many rows step by step keeps the mounted count (pages: no pile-up in the DOM)', () => {
+    const window = withViewport(100, 110, 105)
+    for (let step = 0; step < 20; step++) window.replaceRows(100, 120, 150)
+    expect(window.windowEnd.value - window.windowStart.value).toBeLessThanOrEqual(10)
   })
 
   it('keeps the rows after a small insert below the reader', () => {

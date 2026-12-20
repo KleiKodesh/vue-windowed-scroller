@@ -802,7 +802,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    *
    * A change overlapping the window keeps the side the reader is on: below the change,
    * the window restarts after it (fill re-grows the rows above); otherwise the window
-   * keeps its top and mounts at most MAX_EXTEND_ROWS of the new rows. A reader whose
+   * keeps its top; a large insert mounts as many rows as were mounted (fill grows it). A reader whose
    * top row was itself removed is held on the row before the change.
    */
   function replaceRows(at: number, removed: number, inserted: number) {
@@ -825,9 +825,12 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       windowEnd.value = end + delta
     } else {
       windowStart.value = Math.min(start, at)
-      // Few new rows: keep the mounted rows after them too. Many: mount a screenful's
-      // worth and let fill grow the rest as the reader goes.
-      const newEnd = inserted > MAX_EXTEND_ROWS ? at + MAX_EXTEND_ROWS : Math.max(at + inserted, end + delta)
+      // Few new rows (no more than were mounted): the mounted rows after them stay too. More: as many rows stay mounted as
+      // were (the window covered the screen and its edges with them); fill grows it if the new rows are shorter. Mounting every new row up to MAX_EXTEND_ROWS left hundreds of tall rows
+      // (pages) in the DOM after a relayout that replaced rows step by step - each step widened the window, and nothing
+      // trimmed it until the reader scrolled (FastDocView Pages view: 300+ pages after a page setup change)
+      const mounted = Math.max(1, end - start)
+      const newEnd = inserted > mounted ? windowStart.value + mounted : Math.max(at + inserted, end + delta)
       windowEnd.value = Math.max(windowStart.value + 1, newEnd)
     }
     // The count prop may not have caught up yet: clampToCount runs when it does.
