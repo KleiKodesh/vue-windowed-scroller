@@ -181,17 +181,6 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     expect(window.windowEnd.value - window.windowStart.value).toBe(60)
   })
 
-  it('fill takes no rows out above while the reader scrolls (a fling, PageDown, a smooth scroll)', () => {
-    const window = withViewport(100, 400, 250, true)
-    window.fill()                                    // at rest: below is within the keep, the top is trimmed
-    const trimmedStart = window.windowStart.value
-    window.windowStart.value = 100                   // mounted again, then the reader moves 400 px at once
-    window.viewport.scrollTop += 400
-    window.fill()
-    expect(trimmedStart).toBeGreaterThan(100)
-    expect(window.windowStart.value).toBe(100)
-  })
-
   it('a relayout that replaces many rows step by step keeps the mounted count (pages: no pile-up in the DOM)', () => {
     const window = withViewport(100, 110, 105)
     for (let step = 0; step < 20; step++) window.replaceRows(100, 120, 150)

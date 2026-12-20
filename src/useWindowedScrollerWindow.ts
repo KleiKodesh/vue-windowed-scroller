@@ -641,8 +641,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       if (belowViewport > keepPx(viewport)) trimBottom(viewport)
       if (windowStart.value > 0 && scroll < edge) void extend('top', rowsToExtend(viewport, edge - scroll))
       // and above: the rows past the near side's keep go too (the window's anchor holds the reader still, as for extend)
-      // (never during a scroll, a fling or a smooth scroll: rows taken out above a moving viewport would jump it)
-      else if (scroll > keepPx(viewport) && scrollSpeedPxPerMs === 0) trimTop(viewport)
+      // (also while the reader scrolls, as extend's trims do: holding them back left the Pages view's relayout with a 3.4 s
+      // task, live runs 50639817852 / 50635929426; the window's anchor holds the reader still)
+      else if (scroll > keepPx(viewport)) trimTop(viewport)
       // a test's timing of the trims (a performance measure; the flag is set by a test rig only)
       if (timed && performance.now() - trimming > 2) performance.measure('scroller fill trims', { start: trimming, end: performance.now() })
     }
