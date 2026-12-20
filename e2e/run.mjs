@@ -11,7 +11,7 @@ const server = await createServer({
 })
 await server.listen()
 const url = server.resolvedUrls.local[0]
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch({ headless: true, args: ['--disable-smooth-scrolling'] })
 const results = []
 let failed = 0
 
@@ -84,29 +84,48 @@ const centerRow = (page) => page.evaluate(() => {
 })
 
 try {
-  await test('PageDown through a long list: a row under the viewport every time, the window stays small', async (page) => {
+  await test('PageDown through a long list: rows under the viewport every time, scrolls on, the window stays small', async (page) => {
     await page.focus('#viewport')
-    let blank = 0, most = 0
+    const scrollTop = () => page.evaluate(() => document.querySelector('#viewport').scrollTop)
+    // settled: the same scrollTop two frames running
+    const settle = async () => { let last = -1; for (let i = 0; i < 60; i++) { const now = await scrollTop(); if (now === last) return now; last = now; await frames(page, 1) } return last }
+    // rows at the top, the middle and the bottom of the viewport
+    const rowsUnder = () => page.evaluate(() => {
+      const box = document.querySelector('#viewport').getBoundingClientRect()
+      return [box.top + 2, box.top + box.height / 2, box.bottom - 2].every((y) => document.elementFromPoint(box.left + 40, y)?.closest('.windowed-scroller-row'))
+    })
+    // the most rows a window may hold: the viewport, the extension edge (MIN_EDGE_PX 1200 or a screen) kept 1.5 times on each
+    // side (TRIM_KEEP_EDGES), plus one row of slack each side, at the smallest row height mounted
+    const bound = await page.evaluate(() => {
+      const viewport = document.querySelector('#viewport')
+      const rows = [...viewport.querySelectorAll('.windowed-scroller-row')].map((row) => row.getBoundingClientRect().height).filter((h) => h > 0)
+      const edge = Math.max(1200, viewport.clientHeight)
+      return Math.ceil((viewport.clientHeight + 2 * 1.5 * edge) / Math.max(1, Math.min(...rows))) + 2
+    })
+    let blank = 0, stuck = 0, most = 0, top = await settle()
     for (let i = 0; i < 40; i++) {
       await page.keyboard.press('PageDown')
-      await frames(page, 3)
-      if (!(await centerRow(page))) blank++
+      const now = await settle()
+      if (now <= top) stuck++
+      top = now
+      if (!(await rowsUnder())) blank++
       most = Math.max(most, await page.evaluate(() => document.querySelectorAll('.windowed-scroller-row:not(.pinned-out-of-window)').length))
     }
     const s = await state(page)
-    return { pass: blank === 0 && s.first > 0 && most < 400, detail: `blank ${blank}, rows ${s.first}-${s.last}, most mounted ${most}` }
+    return { pass: blank === 0 && stuck === 0 && s.first > 0 && most <= bound, detail: `blank ${blank}, presses that did not scroll ${stuck}, rows ${s.first}-${s.last}, most mounted ${most} (bound ${bound})` }
   })
 
   await test('trimmed above at rest, the reader stays pixel-still', async (page) => {
     await wheel(page, 300, 300, 25)
-    await frames(page, 20)
+    await frames(page, 1)
     const before = await topRow(page)
     const firstBefore = (await state(page)).first
-    await frames(page, 60)
+    // the trim at rest: waited for (fill runs on the next patches)
+    let firstAfter = firstBefore
+    for (let i = 0; i < 120 && firstAfter <= firstBefore; i++) { await frames(page, 2); firstAfter = (await state(page)).first }
     const after = await topRow(page)
-    const firstAfter = (await state(page)).first
     return {
-      pass: before !== null && after !== null && before.index === after.index && Math.abs(before.top - after.top) <= 1,
+      pass: before !== null && after !== null && firstAfter > firstBefore && before.index === after.index && Math.abs(before.top - after.top) <= 1,
       detail: `top row ${before?.index}@${before?.top} -> ${after?.index}@${after?.top}; first mounted ${firstBefore} -> ${firstAfter}`,
     }
   })

@@ -78,7 +78,7 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     })
     window.windowStart.value = start
     window.windowEnd.value = end
-    return Object.assign(window, { viewport })
+    return window
   }
   it('moves the whole window by the change when it lies above the window', () => {
     const window = withViewport(100, 160, 120)
@@ -144,16 +144,20 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
 
   it('a change starting above the window (at < start < changeEnd): bounded from the new start', () => {
     const window = withViewport(100, 160, 100, true)
-    // 25 rows from 80 become 65; the viewport plus its edge cover (0 + 400 + 1200) / 20 = 80 rows from the new start (80)
+    // 25 rows from 80 become 65. scrollHeight is read after windowStart moved to 80: (160 - 80) x 20 = 1600 px over the 60
+    // rows mounted = 26.7 px a row, so the viewport plus its edge, (0 + 400 + 1200) px, cover 60 rows from the new start
     window.replaceRows(80, 25, 65)
     expect(window.windowStart.value).toBe(80)
-    expect(window.windowEnd.value).toBeLessThanOrEqual(80 + 80)
+    expect(window.windowEnd.value).toBe(80 + 60)
+    expect(window.windowEnd.value).toBeGreaterThanOrEqual(100)
+    expect(window.windowEnd.value).toBeLessThanOrEqual(160)
   })
 
-  it('before any layout (nothing measured) a large insert keeps the mounted count', () => {
+  it('before any layout (nothing measured) a small insert keeps the mounted rows plus the new ones', () => {
     const window = withViewport(100, 160, 110)
-    window.replaceRows(120, 0, 30_000)
-    expect(window.windowEnd.value - window.windowStart.value).toBe(60)
+    // inserted (10) <= mounted (60): the bound is mounted + inserted, so every row after the insert stays
+    window.replaceRows(120, 0, 10)
+    expect([window.windowStart.value, window.windowEnd.value]).toEqual([100, 170])
   })
 
   it('a relayout that replaces many rows step by step keeps the mounted count (pages: no pile-up in the DOM)', () => {
