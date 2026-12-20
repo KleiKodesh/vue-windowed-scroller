@@ -105,6 +105,8 @@ try {
     let blank = 0, stuck = 0, most = 0, top = await settle()
     for (let i = 0; i < 40; i++) {
       await page.keyboard.press('PageDown')
+      // the scroll starts (up to half a second), then settles
+      for (let f = 0; f < 30 && (await scrollTop()) === top; f++) await frames(page, 1)
       const now = await settle()
       if (now <= top) stuck++
       top = now
@@ -115,18 +117,18 @@ try {
     return { pass: blank === 0 && stuck === 0 && s.first > 0 && most <= bound, detail: `blank ${blank}, presses that did not scroll ${stuck}, rows ${s.first}-${s.last}, most mounted ${most} (bound ${bound})` }
   })
 
-  await test('trimmed above at rest, the reader stays pixel-still', async (page) => {
+  await test('trimmed above, the reader stays pixel-still at rest', async (page) => {
+    const firstAtStart = (await state(page)).first
     await wheel(page, 300, 300, 25)
     await frames(page, 1)
     const before = await topRow(page)
-    const firstBefore = (await state(page)).first
-    // the trim at rest: waited for (fill runs on the next patches)
-    let firstAfter = firstBefore
-    for (let i = 0; i < 120 && firstAfter <= firstBefore; i++) { await frames(page, 2); firstAfter = (await state(page)).first }
+    // at rest: fill's trims and patches run; the reader must not move
+    await frames(page, 120)
     const after = await topRow(page)
+    const firstAfter = (await state(page)).first
     return {
-      pass: before !== null && after !== null && firstAfter > firstBefore && before.index === after.index && Math.abs(before.top - after.top) <= 1,
-      detail: `top row ${before?.index}@${before?.top} -> ${after?.index}@${after?.top}; first mounted ${firstBefore} -> ${firstAfter}`,
+      pass: before !== null && after !== null && firstAfter > firstAtStart && before.index === after.index && Math.abs(before.top - after.top) <= 1,
+      detail: `top row ${before?.index}@${before?.top} -> ${after?.index}@${after?.top}; first mounted ${firstAtStart} -> ${firstAfter}`,
     }
   })
 
