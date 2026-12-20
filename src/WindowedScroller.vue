@@ -436,13 +436,21 @@ function barTargetAt(clientY: number): WindowedScrollerBarTarget | null {
 // corrects any such shift against the last anchor; on a plain reader scroll the
 // anchor row has not moved within the content and the hold is a no-op.
 function onViewportScroll() {
+  const began = performance.now()
   // Read before the hold below can move it: was this scroll our own hold's?
   const isOwnHold = isHeldScrollTop()
   holdAnchorThroughScroll()
   rememberAnchor()
   bar.syncFromViewport()
   syncCrossBar()
-  fill()
+  // Our own hold's scroll: the rows in view are the ones the hold kept in view, so the window is already filled for them - as
+  // VS Code's ScrollableElement keeps the position in its Scrollable model and the DOM scroll it wrote itself (DomScrollableElement
+  // onScroll -> element.scrollTop) changes no state, so nothing is laid out again for it (scrollableElement.ts _onDidScroll /
+  // Scrollable.setScrollPositionNow: no event when the position is the same). Filling here mounted rows in the scroll event's task,
+  // right after the layout the hold caused (62 ms task, KleiKodeshProject run 50694411197).
+  if (!isOwnHold) fill()
+  if ((globalThis as { __pagedViewTimings?: boolean }).__pagedViewTimings && performance.now() - began > 2)
+    performance.measure(`scroller scroll ${isOwnHold ? 'own hold' : 'reader'}`, { start: began, end: performance.now() })
   if (isOwnHold) return
   hasMovedSinceMoveEnd = true
   emit('move', currentMoveSource())
