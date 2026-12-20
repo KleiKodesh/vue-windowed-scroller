@@ -103,6 +103,7 @@ try {
       return Math.ceil((viewport.clientHeight + 2 * 1.5 * edge) / Math.max(1, Math.min(...rows))) + 2
     })
     let blank = 0, stuck = 0, most = 0, top = await settle()
+    const tops = [top]
     for (let i = 0; i < 40; i++) {
       await page.keyboard.press('PageDown')
       // the scroll starts (up to half a second), then settles
@@ -110,11 +111,12 @@ try {
       const now = await settle()
       if (now <= top) stuck++
       top = now
+      tops.push(now)
       if (!(await rowsUnder())) blank++
       most = Math.max(most, await page.evaluate(() => document.querySelectorAll('.windowed-scroller-row:not(.pinned-out-of-window)').length))
     }
     const s = await state(page)
-    return { pass: blank === 0 && stuck === 0 && s.first > 0 && most <= bound, detail: `blank ${blank}, presses that did not scroll ${stuck}, rows ${s.first}-${s.last}, most mounted ${most} (bound ${bound})` }
+    return { pass: blank === 0 && stuck === 0 && s.first > 0 && most <= bound, detail: `blank ${blank}, presses that did not scroll ${stuck}, rows ${s.first}-${s.last}, most mounted ${most} (bound ${bound}); scrollTop ${tops.join(' ')}; active ${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)}` }
   })
 
   await test('trimmed above, the reader stays pixel-still at rest', async (page) => {
