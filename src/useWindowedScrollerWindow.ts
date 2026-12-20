@@ -811,13 +811,16 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const start = windowStart.value
     const end = windowEnd.value
     const viewport = options.viewport()
-    const readerIndex = viewport && end > start ? findRowIndexAt(axis.scroll(viewport), false) : null
+    // the reader's row is read only for a change that overlaps the window: reading the scroll after the rows' DOM changed forces
+    // a layout, and changes wholly above or below the window (a layout going on far away) need none
+    const readerIndexOf = () => viewport && end > start ? findRowIndexAt(axis.scroll(viewport), false) : null
+    let readerIndex: number | null
     if (end <= at) {
       // Wholly below the window: nothing mounted moves.
     } else if (start >= changeEnd) {
       windowStart.value = start + delta
       windowEnd.value = end + delta
-    } else if (readerIndex != null && readerIndex >= changeEnd) {
+    } else if ((readerIndex = readerIndexOf()) != null && readerIndex >= changeEnd) {
       windowStart.value = changeEnd + delta
       windowEnd.value = end + delta
     } else {
