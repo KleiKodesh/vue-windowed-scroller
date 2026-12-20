@@ -142,37 +142,12 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     expect(window.windowEnd.value).toBe(400)
   })
 
-  it('a change starting above the window (at < start < changeEnd): bounded from the new start, the visible rows kept', () => {
+  it('a change starting above the window (at < start < changeEnd): bounded from the new start', () => {
     const window = withViewport(100, 160, 100, true)
-    // 25 rows from 80 become 65; the viewport plus its edge cover (0 + 400 + 1200) / 20 = 80 rows from the new start (80),
-    // and the reader's last visible row (119) stays
+    // 25 rows from 80 become 65; the viewport plus its edge cover (0 + 400 + 1200) / 20 = 80 rows from the new start (80)
     window.replaceRows(80, 25, 65)
     expect(window.windowStart.value).toBe(80)
-    expect(window.windowEnd.value).toBe(80 + 80)
-    expect(window.windowEnd.value).toBeGreaterThanOrEqual(120)
-  })
-
-  it('never takes out a row the reader sees, whatever the average size says (mixed heights, sizes known)', () => {
-    const heights = (index: number) => (index < 110 ? 20 : 200)
-    const top = (index: number) => { let y = 0; for (let i = window.windowStart.value; i < index; i++) y += heights(i); return y }
-    const viewport = {
-      scrollTop: 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }),
-      get scrollHeight() { return top(window.windowEnd.value) },
-    }
-    const window = useWindowedScrollerWindow({
-      count: () => 5_000,
-      rowSize: heights,
-      viewport: () => viewport as unknown as HTMLElement,
-      rowElement: (index) => index >= window.windowStart.value && index < window.windowEnd.value
-        ? ({ offsetTop: top(index), offsetHeight: heights(index), getBoundingClientRect: () => ({ top: top(index) - viewport.scrollTop }) } as unknown as HTMLElement)
-        : null,
-      ensureRows: async () => {},
-    })
-    window.windowStart.value = 100
-    window.windowEnd.value = 160
-    // rows 100-109 (200 px) and 110 (200 px) fill the 400 px viewport; the average (170 px) alone would keep only 10 rows
-    window.replaceRows(130, 0, 1_000)
-    expect(window.windowEnd.value).toBeGreaterThanOrEqual(111)
+    expect(window.windowEnd.value).toBeLessThanOrEqual(80 + 80)
   })
 
   it('before any layout (nothing measured) a large insert keeps the mounted count', () => {

@@ -636,16 +636,10 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     } else {
       // nothing to grow below; more mounted there than the far side keeps (a landing's or a change's rows that turned out
       // taller than needed): the rows past it go, as a scroll would trim them (rows below move nothing on screen)
-      const timed = (globalThis as { __windowedScrollerTimings?: boolean }).__windowedScrollerTimings
-      const trimming = timed ? performance.now() : 0
       if (belowViewport > keepPx(viewport)) trimBottom(viewport)
       if (windowStart.value > 0 && scroll < edge) void extend('top', rowsToExtend(viewport, edge - scroll))
       // and above: the rows past the near side's keep go too (the window's anchor holds the reader still, as for extend)
-      // (also while the reader scrolls, as extend's trims do: holding them back left the Pages view's relayout with a 3.4 s
-      // task, live runs 50639817852 / 50635929426; the window's anchor holds the reader still)
       else if (scroll > keepPx(viewport)) trimTop(viewport)
-      // a test's timing of the trims (a performance measure; the flag is set by a test rig only)
-      if (timed && performance.now() - trimming > 2) performance.measure('scroller fill trims', { start: trimming, end: performance.now() })
     }
   }
 
@@ -844,40 +838,16 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       windowStart.value = changeEnd + delta
       windowEnd.value = end + delta
     } else {
-      // the rows the reader sees stay mounted: as many rows from the window's start as reach the last visible one (after the
-      // change point the new rows take those places on screen, so the same count is kept, not the moved rows)
-      // (from the reader's row, already read, and the viewport's height at the mounted rows' average: no second layout read
-      // here - replaceRows runs while the list's DOM is being changed, and every read there forces a layout)
-      const averagePx = viewport && end > start ? (axis.scrollSize(viewport) - placeholdersPx()) / (end - start) : 0
-      // rows of known size (rowSize) are walked exactly; a size not known: the average
-      let exact: number | null = null
-      if (readerIndex != null && viewport && options.rowSize) {
-        let covered = 0, index = readerIndex
-        for (; covered < axis.client(viewport) && index < options.count(); index++) {
-          const size = options.rowSize(index)
-          if (size == null) { index = -1; break }
-          covered += size
-        }
-        exact = index < 0 ? null : index + 1
-      }
-      const visibleEnd = readerIndex == null || !viewport ? 0
-        : exact != null ? exact
-        : averagePx > 0 ? readerIndex + Math.ceil(axis.client(viewport) / averagePx) + 1 : 0
-      // read while the window is still the one measured
+      windowStart.value = Math.min(start, at)
+      // The rows after the change stay mounted (a small tree expand keeps what the reader saw below it), but the window never
+      // holds more rows than cover the viewport and its edge at the mounted rows' average size (before any layout: the rows
+      // mounted, plus a small insert's rows) - a large expand under the reader shows no blank space; fill grows it further as the reader goes). Without
+      // that bound, a relayout that replaces rows step by step (the Pages view after a page setup change, or laying out the
+      // pages around a jump) widened the window at every step, and nothing trimmed it until the reader scrolled.
       const mounted = Math.max(1, end - start)
       const covering = viewport ? rowsCoveringViewport(viewport, mounted) : null
-      windowStart.value = Math.min(start, at)
-      // The rows after the change stay mounted (a small tree expand keeps what the reader saw below it), but the window holds
-      // no more rows than cover the viewport and its edge, counted from the new start at the mounted rows' average size (counted
-      // from the old start, a change beginning above the window mounted that many rows more for a moment: live runs
-      // 50633670659 / 50634730630, a 2.5-3.9 s task, against 55-97 ms without it)
-      // (before any layout: the rows mounted, plus a small insert's rows); fill grows it further as the reader goes. Never
-      // fewer than reach the reader's last visible row: no row on screen is taken out. Without the bound, a relayout that
-      // replaces rows step by step (the Pages view after a page setup change, or the pages laid out around a jump) widened
-      // the window at every step, and nothing trimmed it until the reader scrolled.
       const bound = windowStart.value + (covering ?? (inserted > mounted ? mounted : mounted + inserted))
-      const wanted = inserted > MAX_EXTEND_ROWS ? at + MAX_EXTEND_ROWS : Math.max(at + inserted, end + delta)
-      const newEnd = Math.max(Math.min(bound, wanted), visibleEnd)
+      const newEnd = Math.min(bound, inserted > MAX_EXTEND_ROWS ? at + MAX_EXTEND_ROWS : Math.max(at + inserted, end + delta))
       windowEnd.value = Math.max(windowStart.value + 1, newEnd)
     }
     // The count prop may not have caught up yet: clampToCount runs when it does.
