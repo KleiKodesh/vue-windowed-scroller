@@ -142,12 +142,14 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     expect(window.windowEnd.value).toBe(400)
   })
 
-  it('a change starting above the window is bounded from the old start (at < start < changeEnd)', () => {
+  it('a change starting above the window (at < start < changeEnd): bounded from the new start, the visible rows kept', () => {
     const window = withViewport(100, 160, 100, true)
-    // 25 rows from 80 become 65; the viewport plus its edge cover (0 + 400 + 1200) / 20 = 80 rows from the old start
+    // 25 rows from 80 become 65; the viewport plus its edge cover (0 + 400 + 1200) / 20 = 80 rows from the new start (80),
+    // and the reader's last visible row (119) stays
     window.replaceRows(80, 25, 65)
     expect(window.windowStart.value).toBe(80)
-    expect(window.windowEnd.value).toBe(100 + 80)
+    expect(window.windowEnd.value).toBe(80 + 80)
+    expect(window.windowEnd.value).toBeGreaterThanOrEqual(120)
   })
 
   it('never takes out a row the reader sees, whatever the average size says (mixed heights)', () => {
