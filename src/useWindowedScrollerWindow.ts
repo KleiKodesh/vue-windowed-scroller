@@ -636,11 +636,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     } else {
       // nothing to grow below; more mounted there than the far side keeps (a landing's or a change's rows that turned out
       // taller than needed): the rows past it go, as a scroll would trim them (rows below move nothing on screen)
+      const timed = (globalThis as { __windowedScrollerTimings?: boolean }).__windowedScrollerTimings
+      const trimming = timed ? performance.now() : 0
       if (belowViewport > keepPx(viewport)) trimBottom(viewport)
       if (windowStart.value > 0 && scroll < edge) void extend('top', rowsToExtend(viewport, edge - scroll))
       // and above: the rows past the near side's keep go too (the window's anchor holds the reader still, as for extend)
       // (never during a scroll, a fling or a smooth scroll: rows taken out above a moving viewport would jump it)
       else if (scroll > keepPx(viewport) && scrollSpeedPxPerMs === 0) trimTop(viewport)
+      // a test's timing of the trims (a performance measure; the flag is set by a test rig only)
+      if (timed && performance.now() - trimming > 2) performance.measure('scroller fill trims', { start: trimming, end: performance.now() })
     }
   }
 

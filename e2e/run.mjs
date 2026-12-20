@@ -72,7 +72,45 @@ async function test(name, body, query = '') {
   }
 }
 
+const topRow = (page) => page.evaluate(() => {
+  const viewport = document.querySelector('#viewport')
+  const box = viewport.getBoundingClientRect()
+  const row = document.elementFromPoint(box.left + 40, box.top + 2)?.closest('.windowed-scroller-row')
+  return row ? { index: Number(row.dataset.index), top: Math.round(row.getBoundingClientRect().top - box.top) } : null
+})
+const centerRow = (page) => page.evaluate(() => {
+  const box = document.querySelector('#viewport').getBoundingClientRect()
+  return document.elementFromPoint(box.left + 40, box.top + box.height / 2)?.closest('.windowed-scroller-row') ? true : false
+})
+
 try {
+  await test('PageDown through a long list: a row under the viewport every time, the window stays small', async (page) => {
+    await page.focus('#viewport')
+    let blank = 0, most = 0
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press('PageDown')
+      await frames(page, 3)
+      if (!(await centerRow(page))) blank++
+      most = Math.max(most, await page.evaluate(() => document.querySelectorAll('.windowed-scroller-row:not(.pinned-out-of-window)').length))
+    }
+    const s = await state(page)
+    return { pass: blank === 0 && s.first > 0 && most < 400, detail: `blank ${blank}, rows ${s.first}-${s.last}, most mounted ${most}` }
+  })
+
+  await test('trimmed above at rest, the reader stays pixel-still', async (page) => {
+    await wheel(page, 300, 300, 25)
+    await frames(page, 20)
+    const before = await topRow(page)
+    const firstBefore = (await state(page)).first
+    await frames(page, 60)
+    const after = await topRow(page)
+    const firstAfter = (await state(page)).first
+    return {
+      pass: before !== null && after !== null && before.index === after.index && Math.abs(before.top - after.top) <= 1,
+      detail: `top row ${before?.index}@${before?.top} -> ${after?.index}@${after?.top}; first mounted ${firstBefore} -> ${firstAfter}`,
+    }
+  })
+
   await test('a failed read at the edge, then a wheel over the rows loads on', async (page) => {
     await setMode(page, 'fail')
     const stuck = await toEdge(page)
