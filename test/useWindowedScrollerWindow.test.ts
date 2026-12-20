@@ -152,7 +152,7 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     expect(window.windowEnd.value).toBeGreaterThanOrEqual(120)
   })
 
-  it('never takes out a row the reader sees, whatever the average size says (mixed heights)', () => {
+  it('never takes out a row the reader sees, whatever the average size says (mixed heights, sizes known)', () => {
     const heights = (index: number) => (index < 110 ? 20 : 200)
     const top = (index: number) => { let y = 0; for (let i = window.windowStart.value; i < index; i++) y += heights(i); return y }
     const viewport = {
@@ -161,6 +161,7 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     }
     const window = useWindowedScrollerWindow({
       count: () => 5_000,
+      rowSize: heights,
       viewport: () => viewport as unknown as HTMLElement,
       rowElement: (index) => index >= window.windowStart.value && index < window.windowEnd.value
         ? ({ offsetTop: top(index), offsetHeight: heights(index), getBoundingClientRect: () => ({ top: top(index) - viewport.scrollTop }) } as unknown as HTMLElement)

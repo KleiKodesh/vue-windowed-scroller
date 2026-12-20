@@ -845,8 +845,23 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     } else {
       // the rows the reader sees stay mounted: as many rows from the window's start as reach the last visible one (after the
       // change point the new rows take those places on screen, so the same count is kept, not the moved rows)
-      const lastVisible = viewport ? findRowIndexAt(axis.scroll(viewport) + axis.client(viewport) - 1, false) : null
-      const visibleEnd = lastVisible == null ? 0 : lastVisible + 1
+      // (from the reader's row, already read, and the viewport's height at the mounted rows' average: no second layout read
+      // here - replaceRows runs while the list's DOM is being changed, and every read there forces a layout)
+      const averagePx = viewport && end > start ? (axis.scrollSize(viewport) - placeholdersPx()) / (end - start) : 0
+      // rows of known size (rowSize) are walked exactly; a size not known: the average
+      let exact: number | null = null
+      if (readerIndex != null && viewport && options.rowSize) {
+        let covered = 0, index = readerIndex
+        for (; covered < axis.client(viewport) && index < options.count(); index++) {
+          const size = options.rowSize(index)
+          if (size == null) { index = -1; break }
+          covered += size
+        }
+        exact = index < 0 ? null : index + 1
+      }
+      const visibleEnd = readerIndex == null || !viewport ? 0
+        : exact != null ? exact
+        : averagePx > 0 ? readerIndex + Math.ceil(axis.client(viewport) / averagePx) + 1 : 0
       // read while the window is still the one measured
       const mounted = Math.max(1, end - start)
       const covering = viewport ? rowsCoveringViewport(viewport, mounted) : null
