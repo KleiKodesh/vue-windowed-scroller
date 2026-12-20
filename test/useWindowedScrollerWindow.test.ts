@@ -120,6 +120,12 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     expect(window.windowEnd.value).toBe(100 + 90)
   })
 
+  it('small replacements over and over (pages laid out around a jump) never widen the window past what covers the viewport', () => {
+    const window = withViewport(100, 160, 110, true)
+    for (let step = 0; step < 50; step++) window.replaceRows(130, 1, 3)
+    expect(window.windowEnd.value - window.windowStart.value).toBeLessThanOrEqual(90)
+  })
+
   it('a relayout that replaces many rows step by step keeps the mounted count (pages: no pile-up in the DOM)', () => {
     const window = withViewport(100, 110, 105)
     for (let step = 0; step < 20; step++) window.replaceRows(100, 120, 150)

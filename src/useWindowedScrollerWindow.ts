@@ -806,9 +806,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * top row was itself removed is held on the row before the change.
    */
   /** Rows from the window's start to past the viewport's far edge plus the extension edge, at the mounted rows' average size. */
-  function rowsCoveringViewport(viewport: HTMLElement, mounted: number): number {
+  function rowsCoveringViewport(viewport: HTMLElement, mounted: number): number | null {
     const mountedPx = axis.scrollSize(viewport) - placeholdersPx()
-    if (mountedPx <= 0) return mounted                                 // not measured (no layout yet): the mounted count
+    if (mountedPx <= 0) return null                                    // not measured (no layout yet)
     const averageRowPx = Math.max(1, mountedPx / mounted)
     const farPx = axis.scroll(viewport) + axis.client(viewport) + edgePx(viewport) - placeholderTopPx.value
     return Math.max(1, Math.ceil(farPx / averageRowPx))
@@ -834,14 +834,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       windowEnd.value = end + delta
     } else {
       windowStart.value = Math.min(start, at)
-      // Few new rows (no more than were mounted): the mounted rows after them stay too. More: as many as were mounted, or as
-      // cover the viewport and its edge at the mounted rows' average size if that is more (a tree node expanded under the
-      // reader shows no blank space); fill grows it further as the reader goes. Mounting every new row, up to
-      // MAX_EXTEND_ROWS, piled up hundreds of tall rows (pages) when a relayout replaced rows step by step: each step widened
-      // the window and nothing trimmed it until the reader scrolled.
+      // The rows after the change stay mounted (a small tree expand keeps what the reader saw below it), but the window never
+      // holds more rows than were mounted or than cover the viewport and its edge at the mounted rows' average size, whichever
+      // is more (a large expand under the reader shows no blank space; fill grows it further as the reader goes). Without
+      // that bound, a relayout that replaces rows step by step (the Pages view after a page setup change, or laying out the
+      // pages around a jump) widened the window at every step, and nothing trimmed it until the reader scrolled.
       const mounted = Math.max(1, end - start)
-      const covering = viewport ? rowsCoveringViewport(viewport, mounted) : mounted
-      const newEnd = inserted > mounted ? windowStart.value + Math.max(mounted, covering) : Math.max(at + inserted, end + delta)
+      const covering = viewport ? rowsCoveringViewport(viewport, mounted) : null
+      const bound = windowStart.value + Math.max(mounted, covering ?? (inserted > mounted ? mounted : mounted + inserted))
+      const newEnd = Math.min(bound, inserted > MAX_EXTEND_ROWS ? at + MAX_EXTEND_ROWS : Math.max(at + inserted, end + delta))
       windowEnd.value = Math.max(windowStart.value + 1, newEnd)
     }
     // The count prop may not have caught up yet: clampToCount runs when it does.
