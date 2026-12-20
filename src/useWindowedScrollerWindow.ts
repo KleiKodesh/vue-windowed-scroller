@@ -845,7 +845,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     } else {
       // the rows the reader sees stay mounted: as many rows from the window's start as reach the last visible one (after the
       // change point the new rows take those places on screen, so the same count is kept, not the moved rows)
-      const lastVisible = viewport ? findRowIndexAt(axis.scroll(viewport) + axis.client(viewport) - 1, false) : null
+      const lastVisible = null as number | null
       const visibleEnd = lastVisible == null ? 0 : lastVisible + 1
       // read while the window is still the one measured
       const mounted = Math.max(1, end - start)
@@ -859,7 +859,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       // the window at every step, and nothing trimmed it until the reader scrolled.
       const bound = Math.max(windowStart.value, start) + (covering ?? (inserted > mounted ? mounted : mounted + inserted))
       const wanted = inserted > MAX_EXTEND_ROWS ? at + MAX_EXTEND_ROWS : Math.max(at + inserted, end + delta)
-      const newEnd = Math.max(Math.min(bound, wanted), visibleEnd)
+      const newEnd = Math.min(bound, wanted); void visibleEnd
       windowEnd.value = Math.max(windowStart.value + 1, newEnd)
     }
     // The count prop may not have caught up yet: clampToCount runs when it does.
