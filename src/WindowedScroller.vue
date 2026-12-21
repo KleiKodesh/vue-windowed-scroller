@@ -551,9 +551,33 @@ function isLanding(): boolean {
 
 // Layout changes that are not this component's own patch: a width change re-wrapping
 // every row, a font arriving. Held against the last remembered anchor.
-useElementResizeObserver(contentElement, () => {
+// Size changes the host told (rowsResized), not yet seen by the observer: the content's size change they add up to, and whether any
+// was in or above the window (those move what is shown and are held by the anchor; rows wholly below move nothing shown).
+let reportedResizePx = 0
+let reportedResizeMovesView = false
+let lastContentExtent: number | null = null
+function rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: number]>) {
+  for (const [index, delta] of changes) {
+    reportedResizePx += delta
+    if (index < windowEnd.value) reportedResizeMovesView = true
+  }
+}
+useElementResizeObserver(contentElement, (entries) => {
+  const box = entries[entries.length - 1]?.contentRect
+  const extent = box ? (isHorizontal ? box.width : box.height) : null
+  const change = extent != null && lastContentExtent != null ? extent - lastContentExtent : null
+  if (extent != null) lastContentExtent = extent
+  const isReported = change != null && reportedResizePx !== 0 && Math.abs(change - reportedResizePx) <= 1
+  const movesView = reportedResizeMovesView
+  reportedResizePx = 0
+  reportedResizeMovesView = false
+  // only rows below the window changed, as the host told: the rows shown did not move - the scrollbar only (VS Code adjusts
+  // nothing but the scroll height for lines below the viewport)
+  if (isReported && !movesView) { bar.syncFromViewport(); syncCrossBar(); return }
   holdAnchor()
-  fill()
+  // rows above the window as told: the anchor hold puts back what is shown (VS Code moves scrollTop by their height delta); the
+  // window holds the same rows, so nothing is filled
+  if (!isReported) fill()
   bar.syncFromViewport()
   syncCrossBar()
 })
@@ -892,6 +916,7 @@ defineExpose({
   scrollToIndex,
   restart,
   replaceRows,
+  rowsResized,
   revealIndex,
   nudge,
   isLanding,

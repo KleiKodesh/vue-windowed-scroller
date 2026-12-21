@@ -94,6 +94,13 @@ export interface WindowedScrollerApi {
   restart(index?: number, offsetPx?: number): Promise<boolean>
   /** One contiguous change of the list (rows inserted/removed mid-list), before it renders - see WindowedScroller. */
   replaceRows(at: number, removed: number, inserted: number): void
+  /**
+   * Rows whose size changed (their count and order kept), with each one's change in px, told before the new sizes render - as VS
+   * Code's view is told onLinesChanged / ViewLayout.onHeightMaybeChanged for ranges. Rows wholly below the window change only the
+   * scrollbar (no anchor hold, no fill); rows above it are held by the anchor; the content-size change they make is not taken for a
+   * layout change the scroller did not know of (its ResizeObserver skips it).
+   */
+  rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: number]>): void
   /** Moves the view by `px` as part of a landing (a follow-up nudge): held by isLanding, ends as moveend('landing'). */
   nudge(px: number): void
   /** Brings the row into view with 'nearest' semantics (no-op when fully visible) — the keyboard-highlight reveal. */
