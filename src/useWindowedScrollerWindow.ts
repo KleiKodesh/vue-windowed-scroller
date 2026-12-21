@@ -269,8 +269,18 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   /** After a hold: remembers where it left the viewport, and marks the scroll as ours only if the hold moved it. */
   function noteHold(viewport: HTMLElement, before: number) {
     heldScrollTop = axis.scroll(viewport)
-    if (heldScrollTop !== before) ownScrollTop = heldScrollTop
+    if (heldScrollTop === before) return
+    ownScrollTop = heldScrollTop
+    // the scroll event a write causes is dispatched in the next frame's scroll steps, before its animation callbacks: the mark
+    // ends there, whether or not an event came (a write undone in the same task, a hidden window: a timer instead)
+    const generation = ++ownScrollGeneration
+    const view = viewport.ownerDocument.defaultView
+    if (!view) return
+    const expire = () => { if (generation === ownScrollGeneration) ownScrollTop = null }
+    view.requestAnimationFrame(expire)
+    view.setTimeout(expire, 100)
   }
+  let ownScrollGeneration = 0
 
   function caretAt(x: number, y: number): { node: Node; offset: number } | null {
     const doc = document as Document & {
@@ -715,7 +725,22 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * scroll and on a push against the edge), so a failing source costs one request per
    * reader move, never a loop.
    */
+  /** Window extensions under way (extend: asked, until mounted or dropped), and who waits for none to be. */
+  let extensionsInFlight = 0
+  const extensionWaiters: (() => void)[] = []
+  /** Resolves once no window extension is under way (at once when none is). */
+  function whenExtended(): Promise<void> {
+    return extensionsInFlight === 0 ? Promise.resolve() : new Promise(resolve => { extensionWaiters.push(resolve) })
+  }
+
   async function extend(side: 'top' | 'bottom', rows: number) {
+    extensionsInFlight++
+    try { await extendWindow(side, rows) } finally {
+      if (--extensionsInFlight === 0) for (const resolve of extensionWaiters.splice(0)) resolve()
+    }
+  }
+
+  async function extendWindow(side: 'top' | 'bottom', rows: number) {
     const startBefore = windowStart.value
     const endBefore = windowEnd.value
     // Upward, the whole block the step reaches into comes along.
@@ -901,6 +926,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     holdAnchor,
     holdAnchorThroughScroll,
     takeOwnScroll,
+    whenExtended,
     landAt,
     cancelLanding,
     refreshRows,

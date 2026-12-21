@@ -276,6 +276,7 @@ const {
   holdAnchor,
   holdAnchorThroughScroll,
   takeOwnScroll,
+  whenExtended,
   landAt,
   cancelLanding,
   refreshRows,
@@ -577,8 +578,24 @@ let reportedResizePx = 0
 let reportedResizeMovesView = false
 let lastContentExtent: number | null = null
 // Vue's nextTick resolves after the flush the changes queued - this component's patch and its onUpdated anchor hold (post-flush
-// hooks run before the flush promise resolves); none queued: at once.
-function whenUpdated(): Promise<void> { return nextTick() }
+// hooks run before the flush promise resolves); none queued: at once. Then a window extension under way (the told rows let it
+// mount the rows it asked for) is waited for as well - but at most until the next frame: an extension whose rows wait for the
+// host's layout must not hold the host's own relayout, which may be what brings those rows.
+async function whenUpdated(): Promise<void> {
+  await nextTick()
+  const view = viewportElement.value?.ownerDocument.defaultView
+  if (!view) return
+  let frame = 0, timer = 0
+  await Promise.race([
+    whenExtended().then(() => nextTick()),
+    new Promise<void>((resolve) => {
+      frame = view.requestAnimationFrame(() => resolve())
+      timer = view.setTimeout(() => resolve(), 100)           // a hidden window renders no frames
+    }),
+  ])
+  view.cancelAnimationFrame(frame)
+  view.clearTimeout(timer)
+}
 let reportedResizeGeneration = 0
 function rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: number]>) {
   if (changes.length === 0) return
@@ -592,11 +609,17 @@ function rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: nu
   const generation = ++reportedResizeGeneration
   const view = viewportElement.value?.ownerDocument.defaultView
   if (!view) return
-  view.requestAnimationFrame(() => view.requestAnimationFrame(() => {
+  const expire = () => {
     if (generation !== reportedResizeGeneration) return
     reportedResizePx = 0
     reportedResizeMovesView = false
-  }))
+  }
+  // a hidden window renders no frames (and observes no resize): expired by a timer there, and when the window turns hidden
+  const doc = view.document
+  if (doc.visibilityState === 'hidden') { view.setTimeout(expire, 100); return }
+  const onHidden = () => { if (doc.visibilityState === 'hidden') { doc.removeEventListener('visibilitychange', onHidden); expire() } }
+  doc.addEventListener('visibilitychange', onHidden)
+  view.requestAnimationFrame(() => view.requestAnimationFrame(() => { doc.removeEventListener('visibilitychange', onHidden); expire() }))
 }
 /**
  * A content size change the host did not tell: the window is filled again - at once when the rows mounted no longer cover the
