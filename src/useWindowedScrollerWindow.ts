@@ -278,26 +278,28 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (!view) return
     const expire = () => { if (generation === ownScrollGeneration) ownScrollTop = null }
     view.requestAnimationFrame(expire)
-    view.setTimeout(expire, 100)
+    // a hidden window runs no animation callbacks: a timer there only (on a busy thread a timer could beat the scroll event)
+    view.setTimeout(() => { if (viewport.ownerDocument.visibilityState === 'hidden') expire() }, 100)
   }
   let ownScrollGeneration = 0
 
   function caretAt(x: number, y: number): { node: Node; offset: number } | null {
-    const doc = document as Document & {
+    const hostDocument = options.viewport()?.ownerDocument ?? document
+    const doc = hostDocument as Document & {
       caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
     }
     if (doc.caretPositionFromPoint) {
       const position = doc.caretPositionFromPoint(x, y)
       return position ? { node: position.offsetNode, offset: position.offset } : null
     }
-    const range = document.caretRangeFromPoint?.(x, y)
+    const range = hostDocument.caretRangeFromPoint?.(x, y)
     return range ? { node: range.startContainer, offset: range.startOffset } : null
   }
 
   function textTop(node: Text, offset: number): number | null {
     if (!node.isConnected || node.length === 0) return null
     const start = Math.min(offset, node.length - 1)
-    const range = document.createRange()
+    const range = node.ownerDocument.createRange()
     range.setStart(node, start)
     range.setEnd(node, start + 1)
     const rect = range.getClientRects()[0] ?? range.getBoundingClientRect()
@@ -322,7 +324,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       if (top == null) return null
       if (top >= box.top) return { node, offset: caret.offset, top: top - box.top }
       // A line cut off at the top: try the line below it.
-      const range = document.createRange()
+      const range = node.ownerDocument.createRange()
       range.setStart(node, Math.min(caret.offset, node.length - 1))
       range.setEnd(node, Math.min(caret.offset, node.length - 1) + 1)
       y = range.getBoundingClientRect().bottom + 2
