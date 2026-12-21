@@ -355,12 +355,19 @@ const renderedGroups = computed<RenderedGroup[]>(() => {
 // changing height, a zoom arriving through attrs — is bracketed so the reader's row
 // ends up exactly where it was. Synchronous around the patch, so nothing (scroll
 // events, resize observers, paint) ever sees an un-held layout.
-onBeforeUpdate(rememberAnchor)
+/** The host's live test asks for timings (set by its rig only): the update's and the observer's share of a frame. */
+const isTimed = () => (globalThis as { __pagedViewTimings?: boolean }).__pagedViewTimings === true
+let updateBegan = 0
+onBeforeUpdate(() => {
+  updateBegan = performance.now()
+  rememberAnchor()
+})
 onUpdated(() => {
   readDirection()
   holdAnchor()
   bar.syncFromViewport()
   syncCrossBar()
+  if (isTimed() && performance.now() - updateBegan > 2) performance.measure('scroller update', { start: updateBegan, end: performance.now() })
 })
 
 // ── The scrollbar ──────────────────────────────────────────────────────────────
@@ -579,12 +586,14 @@ function rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: nu
   }))
 }
 useElementResizeObserver(contentElement, (entries) => {
+  const began = performance.now()
   const box = entries[entries.length - 1]?.contentRect
   const extent = box ? (isHorizontal ? box.width : box.height) : null
   const change = extent != null && lastContentExtent != null ? extent - lastContentExtent : null
   if (extent != null) lastContentExtent = extent
   const isReported = change != null && reportedResizePx !== 0 && Math.abs(change - reportedResizePx) <= 1
   const movesView = reportedResizeMovesView
+  const reportedPx = reportedResizePx
   reportedResizePx = 0
   reportedResizeMovesView = false
   // only rows below the window changed, as the host told: the rows shown did not move - the scrollbar only (VS Code adjusts
@@ -596,6 +605,8 @@ useElementResizeObserver(contentElement, (entries) => {
   if (!isReported) fill()
   bar.syncFromViewport()
   syncCrossBar()
+  if (isTimed() && performance.now() - began > 2)
+    performance.measure(`scroller content resized ${isReported ? 'told' : 'not told'} ${change} told ${reportedPx}`, { start: began, end: performance.now() })
 })
 useElementResizeObserver(viewportElement, () => { fill(); syncCrossBar() })
 
