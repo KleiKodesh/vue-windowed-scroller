@@ -69,7 +69,7 @@
  * start (CSS scroll snapping, proximity).
  */
 import { useScrollerHostWindow, useScrollerOptions } from './config'
-import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, useAttrs, watch, type ComponentPublicInstance } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { useElementResizeObserver } from './useElementResizeObserver'
 import { createScrollAxis, type WindowedScrollerAxis } from './windowedScrollerAxis'
@@ -358,8 +358,21 @@ const renderedGroups = computed<RenderedGroup[]>(() => {
 /** The host's live test asks for timings (set by its rig only): the update's and the observer's share of a frame. */
 const isTimed = () => (globalThis as { __pagedViewTimings?: boolean }).__pagedViewTimings === true
 let updateBegan = 0
+// rig only: what changed for an update (the live test names what made a costly one)
+const attrs = useAttrs()
+let lastSeen: Record<string, unknown> = {}
+let updateCause = ''
+function seen(): Record<string, unknown> {
+  return { count: props.count, rowSizes: props.rowSizes, pinned: props.pinnedIndexes.join(), start: windowStart.value, end: windowEnd.value,
+    top: placeholderTopPx.value, bottom: placeholderBottomPx.value, attrs: JSON.stringify(attrs) }
+}
 onBeforeUpdate(() => {
   updateBegan = performance.now()
+  if (isTimed()) {
+    const now = seen()
+    updateCause = Object.keys(now).filter((key) => now[key] !== lastSeen[key]).join(',') || 'slots'
+    lastSeen = now
+  }
   rememberAnchor()
 })
 onUpdated(() => {
@@ -367,7 +380,7 @@ onUpdated(() => {
   holdAnchor()
   bar.syncFromViewport()
   syncCrossBar()
-  if (isTimed() && performance.now() - updateBegan > 2) performance.measure('scroller update', { start: updateBegan, end: performance.now() })
+  if (isTimed() && performance.now() - updateBegan > 2) performance.measure(`scroller update ${updateCause}`, { start: updateBegan, end: performance.now() })
 })
 
 // ── The scrollbar ──────────────────────────────────────────────────────────────
