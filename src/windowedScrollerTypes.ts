@@ -101,6 +101,11 @@ export interface WindowedScrollerApi {
    * layout change the scroller did not know of (its ResizeObserver skips it).
    */
   rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: number]>): void
+  /**
+   * Resolves once the scroller has rendered every change given so far (replaceRows, count, sizes, rowsResized) and held its anchor
+   * after it (its update hook): its own reads and writes for them are over, so a caller can write without its reads after them.
+   */
+  whenUpdated(): Promise<void>
   /** Moves the view by `px` as part of a landing (a follow-up nudge): held by isLanding, ends as moveend('landing'). */
   nudge(px: number): void
   /** Brings the row into view with 'nearest' semantics (no-op when fully visible) — the keyboard-highlight reveal. */

@@ -219,6 +219,24 @@ try {
     return { pass: after.last <= count - 1, detail: `count ${count}, last mounted row ${after.last}` }
   })
 
+  await test('a held position is ours only once: the reader scrolling away and back to that pixel is a move, and fills', async (page) => {
+    // trims while the reader wheels make the scroller hold the anchor at rest, which writes scrollTop
+    await wheel(page, 300, 300, 25)
+    await frames(page, 120)
+    const scrollTop = () => page.evaluate(() => document.querySelector('#viewport').scrollTop)
+    const moves = () => page.evaluate(() => window.rig.moves)
+    const held = await scrollTop()
+    await page.evaluate((top) => { document.querySelector('#viewport').scrollTop = top + 40 }, held)
+    await frames(page, 10)
+    const awayMoves = await moves()
+    // back to exactly the held pixel, as Ctrl+Home back to 0 after a hold there
+    await page.evaluate((top) => { document.querySelector('#viewport').scrollTop = top }, held)
+    await frames(page, 10)
+    const back = await scrollTop()
+    const backMoves = await moves()
+    return { pass: held > 0 && back === held && backMoves > awayMoves, detail: `held ${held}, back at ${back}, reader moves ${awayMoves} -> ${backMoves}` }
+  })
+
   await test('plain scrolling grows the window ahead of the reader', async (page) => {
     await wheel(page, 300, 300, 40)
     const after = await state(page)

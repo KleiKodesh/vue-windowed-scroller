@@ -259,6 +259,18 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   let textAnchor: { node: Text; offset: number; top: number } | null = null
   /** The scrollTop the last hold left, so the scroll event it causes is recognised as ours. */
   let heldScrollTop: number | null = null
+  /**
+   * One-shot: the scrollTop a hold actually WROTE, so the one scroll event that write causes is recognised as ours and
+   * skips the fill. Cleared by that event (takeOwnScroll); never set by a hold that left the scroll where it was, so a
+   * reader who later returns to the same pixel (Ctrl+Home back to 0) is a reader's scroll and gets the fill.
+   */
+  let ownScrollTop: number | null = null
+
+  /** After a hold: remembers where it left the viewport, and marks the scroll as ours only if the hold moved it. */
+  function noteHold(viewport: HTMLElement, before: number) {
+    heldScrollTop = axis.scroll(viewport)
+    if (heldScrollTop !== before) ownScrollTop = heldScrollTop
+  }
 
   function caretAt(x: number, y: number): { node: Node; offset: number } | null {
     const doc = document as Document & {
@@ -315,8 +327,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const top = textTop(text.node, text.offset)
     if (top == null) return false
     const delta = Math.round((top - viewport.getBoundingClientRect().top - text.top) / cssZoom(viewport))
+    const before = axis.scroll(viewport)
     if (delta !== 0) viewport.scrollTop += delta
-    heldScrollTop = viewport.scrollTop
+    noteHold(viewport, before)
     return true
   }
 
@@ -336,8 +349,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewport = options.viewport()
     if (!viewport) return
     if (isPinnedToEnd && windowEnd.value >= options.count()) {
+      const before = axis.scroll(viewport)
       axis.setScroll(viewport, axis.scrollSize(viewport))
-      heldScrollTop = axis.scroll(viewport)
+      noteHold(viewport, before)
       rememberAnchor()
       return
     }
@@ -358,11 +372,12 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       : offsetInto
     const top = measuredTop(viewport, row)
     const expected = Math.max(0, Math.round(top + scaled))
-    if (axis.scroll(viewport) !== expected) axis.setScroll(viewport, expected)
-    heldScrollTop = axis.scroll(viewport)
+    const before = axis.scroll(viewport)
+    if (before !== expected) axis.setScroll(viewport, expected)
+    noteHold(viewport, before)
     anchor.offsetTop = measuredTop(viewport, row)
     anchor.offsetHeight = height
-    anchor.scrollTop = heldScrollTop
+    anchor.scrollTop = axis.scroll(viewport)
   }
 
   /**
@@ -380,10 +395,17 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (delta !== 0) axis.setScroll(viewport, axis.scroll(viewport) + delta)
   }
 
-  /** The viewport is where our last hold left it - a scroll event now is that hold's, not a move. */
-  function isHeldScrollTop(): boolean {
+  /**
+   * For a scroll event: true when it is the one our last hold's write caused (the viewport is where that write left it).
+   * One-shot - the mark is cleared either way, and a reader's scroll also forgets the held position, so the text anchor
+   * is taken afresh for the reader.
+   */
+  function takeOwnScroll(): boolean {
     const viewport = options.viewport()
-    return viewport != null && heldScrollTop != null && axis.scroll(viewport) === heldScrollTop
+    const own = viewport != null && ownScrollTop != null && axis.scroll(viewport) === ownScrollTop
+    ownScrollTop = null
+    if (!own) heldScrollTop = null
+    return own
   }
 
   // ── Landing ───────────────────────────────────────────────────────────────────
@@ -723,8 +745,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         // Not when the render the blank caused already did it (the update hook holds the anchor row): a
         // second shift would stack on it and throw the view to the end of the list - the first window of a
         // list opened deep, whose rows above arrive at once.
-        if (axis.scroll(viewportBefore) === scrollBeforeBlank) axis.setScroll(viewportBefore, scrollBeforeBlank + estimatePx)
-        heldScrollTop = axis.scroll(viewportBefore)
+        const beforeShift = axis.scroll(viewportBefore)
+        if (beforeShift === scrollBeforeBlank) axis.setScroll(viewportBefore, scrollBeforeBlank + estimatePx)
+        noteHold(viewportBefore, beforeShift)
         rememberAnchor()
       }
     }
@@ -877,7 +900,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     rememberAnchor,
     holdAnchor,
     holdAnchorThroughScroll,
-    isHeldScrollTop,
+    takeOwnScroll,
     landAt,
     cancelLanding,
     refreshRows,

@@ -275,7 +275,7 @@ const {
   rememberAnchor,
   holdAnchor,
   holdAnchorThroughScroll,
-  isHeldScrollTop,
+  takeOwnScroll,
   landAt,
   cancelLanding,
   refreshRows,
@@ -438,7 +438,7 @@ function barTargetAt(clientY: number): WindowedScrollerBarTarget | null {
 function onViewportScroll() {
   const began = performance.now()
   // Read before the hold below can move it: was this scroll our own hold's?
-  const isOwnHold = isHeldScrollTop()
+  const isOwnHold = takeOwnScroll()
   holdAnchorThroughScroll()
   rememberAnchor()
   bar.syncFromViewport()
@@ -556,11 +556,27 @@ function isLanding(): boolean {
 let reportedResizePx = 0
 let reportedResizeMovesView = false
 let lastContentExtent: number | null = null
+// Vue's nextTick resolves after the flush the changes queued - this component's patch and its onUpdated anchor hold (post-flush
+// hooks run before the flush promise resolves); none queued: at once.
+function whenUpdated(): Promise<void> { return nextTick() }
+let reportedResizeGeneration = 0
 function rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: number]>) {
+  if (changes.length === 0) return
   for (const [index, delta] of changes) {
     reportedResizePx += delta
     if (index < windowEnd.value) reportedResizeMovesView = true
   }
+  // Told sizes the observer never sees (they cancel out, or the rows' size did not change after all) must not be matched against a
+  // later, unrelated size change: forgotten once a frame has gone by. The observer runs after the next frame's animation callbacks
+  // (rendering steps: rAF, layout, resize observations), so by the second frame's callbacks it has had its turn.
+  const generation = ++reportedResizeGeneration
+  const view = viewportElement.value?.ownerDocument.defaultView
+  if (!view) return
+  view.requestAnimationFrame(() => view.requestAnimationFrame(() => {
+    if (generation !== reportedResizeGeneration) return
+    reportedResizePx = 0
+    reportedResizeMovesView = false
+  }))
 }
 useElementResizeObserver(contentElement, (entries) => {
   const box = entries[entries.length - 1]?.contentRect
@@ -917,6 +933,7 @@ defineExpose({
   restart,
   replaceRows,
   rowsResized,
+  whenUpdated,
   revealIndex,
   nudge,
   isLanding,

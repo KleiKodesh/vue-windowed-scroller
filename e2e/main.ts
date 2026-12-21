@@ -9,6 +9,8 @@ const held: (() => void)[] = []
 const rig = {
   mode: 'ok' as Mode,
   requests: 0,
+  /** Reader moves the scroller reported (its 'move' event): a scroll it took for the reader's, which fills the window. */
+  moves: 0,
   /** Answers every request held in 'slow' mode. */
   release() { for (const resolve of held.splice(0)) resolve() },
   setCount(value: number) { count.value = value },
@@ -35,7 +37,7 @@ const rowSizes = isTall ? Float64Array.from({ length: count.value }, (_, index) 
 
 createApp({
   render: () =>
-    h(WindowedScroller, { ref: scroller, count: count.value, ensureRows, axis, dir, rowSizes, tabindex: 0, id: 'viewport' }, {
+    h(WindowedScroller, { ref: scroller, count: count.value, ensureRows, axis, dir, rowSizes, tabindex: 0, id: 'viewport', onMove: () => { rig.moves++ } }, {
       row: ({ index }: { index: number }) => h('div', { style: axis === 'horizontal' ? `width:${extent(index) * 3}px;height:200px` : `height:${extent(index)}px` }, `row ${index}`),
     }),
 }).mount('#app')
