@@ -598,6 +598,33 @@ function rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: nu
     reportedResizeMovesView = false
   }))
 }
+/**
+ * A content size change the host did not tell: the window is filled again - at once when the rows mounted no longer cover the
+ * viewport (nothing blank is ever shown), else in the next frame's animation callbacks. Filled inside the observer, the rows it
+ * mounted were laid out in the same frame as the change that resized the content (a 113 ms frame, KleiKodeshProject run
+ * 50713550806); VS Code renders a viewport change in the next animation frame too (view.ts _scheduleRender).
+ */
+let fillFrame: number | null = null
+let fillView: Window | null = null
+function fillAfterResize() {
+  const viewport = viewportElement.value
+  const view = viewport?.ownerDocument.defaultView
+  if (!viewport || !view || !isViewportCovered(viewport)) { fill(); return }
+  if (fillFrame !== null) return
+  fillView = view
+  fillFrame = view.requestAnimationFrame(() => { fillFrame = null; fill() })
+}
+/** The mounted rows reach past both ends of the viewport (read after layout: the observer's own frame). */
+function isViewportCovered(viewport: HTMLElement): boolean {
+  if (windowEnd.value <= windowStart.value) return false
+  const first = rowElement(windowStart.value), last = rowElement(windowEnd.value - 1)
+  if (!first || !last) return false
+  const box = viewport.getBoundingClientRect(), top = first.getBoundingClientRect(), bottom = last.getBoundingClientRect()
+  return isHorizontal
+    ? Math.min(top.left, bottom.left) <= box.left && Math.max(top.right, bottom.right) >= box.right
+    : top.top <= box.top && bottom.bottom >= box.bottom
+}
+onBeforeUnmount(() => { if (fillFrame !== null) fillView?.cancelAnimationFrame(fillFrame) })
 useElementResizeObserver(contentElement, (entries) => {
   const began = performance.now()
   const box = entries[entries.length - 1]?.contentRect
@@ -615,7 +642,7 @@ useElementResizeObserver(contentElement, (entries) => {
   holdAnchor()
   // rows above the window as told: the anchor hold puts back what is shown (VS Code moves scrollTop by their height delta); the
   // window holds the same rows, so nothing is filled
-  if (!isReported) fill()
+  if (!isReported) fillAfterResize()
   bar.syncFromViewport()
   syncCrossBar()
   if (isTimed() && performance.now() - began > 2)
