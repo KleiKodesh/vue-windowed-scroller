@@ -12,6 +12,8 @@ const server = await createServer({
 await server.listen()
 const url = server.resolvedUrls.local[0]
 const browser = await chromium.launch({ headless: true, args: ['--disable-smooth-scrolling'] })
+// with the browser's own smooth scrolling, for the tests of it
+const smoothBrowser = await chromium.launch({ headless: true })
 const results = []
 let failed = 0
 
@@ -53,8 +55,8 @@ async function wheel(page, x, y, times) {
   }
 }
 
-async function test(name, body, query = '') {
-  const page = await browser.newPage({ viewport: { width: 900, height: 700 } })
+async function test(name, body, query = '', on = browser) {
+  const page = await on.newPage({ viewport: { width: 900, height: 700 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   try {
@@ -263,6 +265,27 @@ try {
     }
   }, '?axis=horizontal&dir=rtl')
 
+  // A smooth scroll (a find's reveal) ends where the browser is told that scrollTop is written: rows let go meanwhile must not write it
+  // (one that comes near the mounted rows' end still stops short, where the window is extended: not checked here)
+  for (const by of [-243, 243, -600]) await test(`a smooth scroll of ${by} px arrives, and the rows move by it`, async (page) => {
+    const told = []
+    for (const index of [5000, 7000, 3000]) {
+      await page.evaluate((index) => window.rig.scrollToIndex(index), index)
+      await frames(page, 60)
+      const moved = await page.evaluate(async (by) => {
+        // the row 200 px off the middle, to the side the rows go away from: drawn before and after
+        const box = document.querySelector('#viewport').getBoundingClientRect()
+        const row = document.elementFromPoint(box.left + 40, box.top + box.height / 2 + (by > 0 ? 200 : -200)).closest('.windowed-scroller-row'), top = row.getBoundingClientRect().top
+        const ended = new Promise((resolve) => { document.querySelector('#viewport').addEventListener('scrollend', resolve, { once: true }); setTimeout(resolve, 10_000) })
+        document.querySelector('#viewport').scrollBy({ top: by, behavior: 'smooth' })
+        await ended
+        return row.isConnected ? top - row.getBoundingClientRect().top : NaN
+      }, by)
+      told.push({ from: index, moved: Math.round(moved) })
+    }
+    return { pass: told.every((one) => Math.abs(one.moved - by) <= 1), detail: told.map((one) => `row ${one.from}: ${one.moved}`).join(', ') }
+  }, '', smoothBrowser)
+
   await test('across, right to left: a jump lands its row at the right edge', async (page) => {
     await page.evaluate(() => window.rig.scrollToIndex(5000))
     await frames(page, 10)
@@ -280,6 +303,7 @@ try {
   }, '?tall=1')
 } finally {
   await browser.close()
+  await smoothBrowser.close()
   await server.close()
 }
 

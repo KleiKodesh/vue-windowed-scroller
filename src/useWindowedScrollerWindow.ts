@@ -56,6 +56,8 @@ const LOOKAHEAD_MS = 600
  * resize, a zoom) has to lay out again, so this stays as small as that allows.
  */
 const TRIM_KEEP_EDGES = 1.5
+/** A row held within this distance of where it was has not moved (the rectangles' own rounding, 1/64 px, stays below it). */
+const HOLD_EPSILON_PX = 0.05
 
 export interface WindowedScrollerWindowOptions {
   count: () => number
@@ -356,8 +358,12 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * The distance into the row is kept as a FRACTION of its height: when the row
    * re-wraps (a zoom, a width change) a fixed pixel offset would point at other
    * text, and a tall row would visibly slide under the reader.
+   *
+   * `isReaderFree`: time has gone by since the anchor was remembered (a resize observed, not the component's own patch), so
+   * the reader's scroll may have moved on without its event yet (a smooth scroll's step). A row that is where it was in the
+   * content needs no hold then: putting the scroll back would undo that move and end the smooth scroll.
    */
-  function holdAnchor() {
+  function holdAnchor(isReaderFree = false) {
     const viewport = options.viewport()
     if (!viewport) return
     if (isPinnedToEnd && windowEnd.value >= options.count()) {
@@ -378,6 +384,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       anchor.scrollTop = axis.scroll(viewport)
       return
     }
+    if (isReaderFree && height === anchor.offsetHeight && Math.abs(measuredTop(viewport, row) - anchor.offsetTop) <= HOLD_EPSILON_PX) return
     const offsetInto = anchor.scrollTop - anchor.offsetTop
     const scaled = anchor.offsetHeight > 0 && height !== anchor.offsetHeight
       ? Math.round(offsetInto * (height / anchor.offsetHeight))
@@ -385,7 +392,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const top = measuredTop(viewport, row)
     const expected = Math.max(0, Math.round(top + scaled))
     const before = axis.scroll(viewport)
-    if (before !== expected) axis.setScroll(viewport, expected)
+    // a row that did not move is left alone: writing the rounded position would end a smooth scroll under way, whose positions
+    // are fractional (rows let go below the reader move nothing, yet a reveal of 243 px stopped after 44)
+    if (before !== expected && Math.abs(before - (top + scaled)) > HOLD_EPSILON_PX) axis.setScroll(viewport, expected)
     noteHold(viewport, before)
     anchor.offsetTop = measuredTop(viewport, row)
     anchor.offsetHeight = height
@@ -672,8 +681,10 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       // taller than needed): the rows past it go, as a scroll would trim them (rows below move nothing on screen)
       if (belowViewport > keepPx(viewport)) trimBottom(viewport)
       if (windowStart.value > 0 && scroll < edge) void extend('top', rowsToExtend(viewport, edge - scroll))
-      // and above: the rows past the near side's keep go too (the window's anchor holds the reader still, as for extend)
-      else if (scroll > keepPx(viewport)) trimTop(viewport)
+      // and above: the rows past the near side's keep go too, once a whole extension edge of them has gathered (the window's
+      // anchor holds the reader still, as for extend). Not row by row as the reader goes down: each hold writes scrollTop, and
+      // a write ends a smooth scroll under way - a reveal of 243 px stopped after 44 (e2e: a smooth scroll arrives)
+      else if (scroll > keepPx(viewport) + edge) trimTop(viewport)
     }
   }
 

@@ -639,7 +639,7 @@ useElementResizeObserver(contentElement, (entries) => {
   // only rows below the window changed, as the host told: the rows shown did not move - the scrollbar only (VS Code adjusts
   // nothing but the scroll height for lines below the viewport)
   if (isReported && !movesView) { bar.syncFromViewport(); syncCrossBar(); return }
-  holdAnchor()
+  holdAnchor(true)
   // rows above the window as told: the anchor hold puts back what is shown (VS Code moves scrollTop by their height delta); the
   // window holds the same rows, so nothing is filled
   if (!isReported) fillAfterResize()
