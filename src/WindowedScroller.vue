@@ -69,7 +69,7 @@
  * start (CSS scroll snapping, proximity).
  */
 import { useScrollerHostWindow, useScrollerOptions } from './config'
-import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { useElementResizeObserver } from './useElementResizeObserver'
 import { createScrollAxis, type WindowedScrollerAxis } from './windowedScrollerAxis'
@@ -234,10 +234,26 @@ function readDirection() {
   scrollAxis.isRightToLeft = isHorizontal && rightToLeft
 }
 
+/**
+ * Every mounted row's identity: a number that goes with the row when rows are inserted or removed before it (`replaceRows`), so its
+ * element is kept and only its index changes. VS Code keeps the lines after an inserted one the same way (viewLayer.ts
+ * RenderedLinesCollection.onLinesInserted: the line objects and their DOM nodes stay, their numbers shift). Keyed by the index alone,
+ * every row below the change would be handed its neighbour's content. Holds the mounted rows only (`forgetUnmountedRows`).
+ */
+const rowIds = new Map<number, number>()
+let nextRowId = 0
+/** Bumped when rows changed place: the groups are made again even where the window's edges stayed. */
+const rowIdsVersion = shallowRef(0)
+function rowId(index: number): number {
+  let id = rowIds.get(index)
+  if (id === undefined) rowIds.set(index, (id = nextRowId++))
+  return id
+}
+/** The mounted rows' elements by row id: a row leaving takes only its own out, whatever row has its index by then. */
 const rowElements = new Map<number, HTMLElement>()
-function setRowElement(index: number, element: Element | ComponentPublicInstance | null) {
-  if (element) rowElements.set(index, element as HTMLElement)
-  else rowElements.delete(index)
+function setRowElement(id: number, element: Element | ComponentPublicInstance | null) {
+  if (element) rowElements.set(id, element as HTMLElement)
+  else rowElements.delete(id)
 }
 /** The row element's index attribute (rowIndexAttribute). */
 function rowIndexAttributes(index: number): Record<string, number> {
@@ -246,7 +262,8 @@ function rowIndexAttributes(index: number): Record<string, number> {
 }
 
 function rowElement(index: number): HTMLElement | null {
-  return rowElements.get(index) ?? null
+  const id = rowIds.get(index)
+  return id === undefined ? null : rowElements.get(id) ?? null
 }
 
 // The block plan: which rows flow and where the blocks are. Rebuilt only when
@@ -297,7 +314,7 @@ const renderedRange = computed(() => ({ start: windowStart.value, end: windowEnd
  * Everything mounted, as DOM groups in index order: a block row stands alone; a run
  * of inline rows shares one paragraph element. ONE keyed list, pinned rows included,
  * so a row trimmed out of the window but pinned keeps its very element (and the
- * text node a selection's Range sits on): a block row by its index, a flowing row
+ * text node a selection's Range sits on): a block row by its id (rowId), a flowing row
  * inside a pinned paragraph keyed like the paragraph it left.
  *
  * A paragraph is keyed by its first row. The window's top moves by whole blocks,
@@ -314,9 +331,11 @@ function runStartOf(index: number, block: number): number {
 }
 
 type RenderedGroup =
-  | { kind: 'block'; key: string; index: number; pinned: boolean }
-  | { kind: 'flow'; key: string; block: number; indexes: number[]; pinned: boolean }
+  | { kind: 'block'; key: string; id: number; index: number; pinned: boolean }
+  /** `first`: the row the paragraph is keyed by. */
+  | { kind: 'flow'; key: string; first: number; block: number; rows: { id: number; index: number }[]; pinned: boolean }
 const renderedGroups = computed<RenderedGroup[]>(() => {
+  void rowIdsVersion.value
   const start = windowStart.value
   const end = windowEnd.value
   const pinned = [...new Set(props.pinnedIndexes)]
@@ -328,20 +347,22 @@ const renderedGroups = computed<RenderedGroup[]>(() => {
   const add = (index: number, isPinned: boolean) => {
     if (rowKind(index) !== 'inline') {
       run = null
-      groups.push({ kind: 'block', key: `r${index}`, index, pinned: isPinned })
+      const id = rowId(index)
+      groups.push({ kind: 'block', key: `r${id}`, id, index, pinned: isPinned })
       return
     }
     const block = flowPlan.value.blockRange(index)[0]
     if (run && run.pinned === isPinned && run.block === block) {
-      run.indexes.push(index)
+      run.rows.push({ id: rowId(index), index })
       return
     }
-    let key = `p${isPinned ? runStartOf(index, block) : index}`
+    const first = isPinned ? runStartOf(index, block) : index
+    let key = `p${rowId(first)}`
     // The window's bottom may end inside a block: a pinned row further down it
     // would take the key of the window's own last paragraph.
     if (usedKeys.has(key)) key += '-pinned'
     usedKeys.add(key)
-    groups.push((run = { kind: 'flow', key, block, indexes: [index], pinned: isPinned }))
+    groups.push((run = { kind: 'flow', key, first, block, rows: [{ id: rowId(index), index }], pinned: isPinned }))
   }
   for (const index of pinned) if (index < start) add(index, true)
   run = null
@@ -350,6 +371,16 @@ const renderedGroups = computed<RenderedGroup[]>(() => {
   for (const index of pinned) if (index >= end) add(index, true)
   return groups
 })
+/** After a patch: the ids of the rows no longer mounted go (a paragraph's first row keeps its own: the paragraph is keyed by it). */
+function forgetUnmountedRows() {
+  const kept = new Set<number>()
+  for (const group of renderedGroups.value) {
+    if (group.kind === 'block') { kept.add(group.index); continue }
+    kept.add(group.first)
+    for (const row of group.rows) kept.add(row.index)
+  }
+  if (rowIds.size > kept.size) for (const index of rowIds.keys()) if (!kept.has(index)) rowIds.delete(index)
+}
 
 // Every patch of this component — the window changing, a row's slot content
 // changing height, a zoom arriving through attrs — is bracketed so the reader's row
@@ -357,6 +388,7 @@ const renderedGroups = computed<RenderedGroup[]>(() => {
 // events, resize observers, paint) ever sees an un-held layout.
 onBeforeUpdate(rememberAnchor)
 onUpdated(() => {
+  forgetUnmountedRows()
   readDirection()
   holdAnchor()
   bar.syncFromViewport()
@@ -705,7 +737,7 @@ watch(flowPlan, () => { void snapToBlocks() })
 // ── Public API ─────────────────────────────────────────────────────────────────
 
 function isRowRendered(index: number): boolean {
-  return rowElements.has(index) && isRowInWindow(index)
+  return rowElement(index) !== null && isRowInWindow(index)
 }
 
 /** `topInsetPx`: the top that many pixels is covered (a sticky header) and does not count as showing. */
@@ -737,20 +769,21 @@ function readFirstVisible(topInsetPx = 0, fully = false): WindowedScrollerVisibl
  * The list changed shape in one place - `removed` rows from `at` became `inserted` new
  * rows (a tree node expanded or collapsed). Call synchronously before the new count is
  * rendered: the window, its anchor and the mounted row elements move with their rows,
- * so the reader's row stays pixel-still. Any other change of the list is a new list:
+ * so the reader's row stays pixel-still and no row but the new ones is drawn. Any other change of the list is a new list:
  * call `restart`.
  */
 function replaceRows(at: number, removed: number, inserted: number) {
   replaceWindowRows(at, removed, inserted)
   const delta = inserted - removed
   const changeEnd = at + removed
-  const moved: [number, HTMLElement][] = []
-  for (const [index, element] of rowElements) {
+  const moved: [number, number][] = []
+  for (const [index, id] of rowIds) {
     if (index < at) continue
-    rowElements.delete(index)
-    if (index >= changeEnd) moved.push([index + delta, element])
+    rowIds.delete(index)
+    if (index >= changeEnd) moved.push([index + delta, id])
   }
-  for (const [index, element] of moved) rowElements.set(index, element)
+  for (const [index, id] of moved) rowIds.set(index, id)
+  rowIdsVersion.value++
 }
 
 /**
@@ -921,7 +954,7 @@ defineExpose({
         <template v-for="group in renderedGroups" :key="group.key">
           <div
             v-if="group.kind === 'block'"
-            :ref="(element: Element | ComponentPublicInstance | null) => setRowElement(group.index, element)"
+            :ref="(element: Element | ComponentPublicInstance | null) => setRowElement(group.id, element)"
             v-bind="rowIndexAttributes(group.index)"
             class="windowed-scroller-row"
             :class="{ 'pinned-out-of-window': group.pinned }"
@@ -934,13 +967,13 @@ defineExpose({
             :class="[paragraphClass, { 'pinned-out-of-window': group.pinned }]"
           >
             <!-- The space after each span is the word gap between one row's text and the next. -->
-            <template v-for="index in group.indexes" :key="index">
+            <template v-for="row in group.rows" :key="row.id">
               <span
-                :ref="(element: Element | ComponentPublicInstance | null) => setRowElement(index, element)"
-                v-bind="rowIndexAttributes(index)"
+                :ref="(element: Element | ComponentPublicInstance | null) => setRowElement(row.id, element)"
+                v-bind="rowIndexAttributes(row.index)"
                 class="windowed-scroller-row"
               >
-                <slot name="row" :index="index" kind="inline" />
+                <slot name="row" :index="row.index" kind="inline" />
               </span>{{ ' ' }}
             </template>
           </div>

@@ -5,6 +5,7 @@ import { WindowedScroller, type WindowedScrollerApi } from '../src/index'
 type Mode = 'ok' | 'fail' | 'hang' | 'slow'
 const count = ref(10_000)
 const scroller = ref<WindowedScrollerApi>()
+const pinned = ref<number[]>([])
 const held: (() => void)[] = []
 const rig = {
   mode: 'ok' as Mode,
@@ -13,6 +14,18 @@ const rig = {
   release() { for (const resolve of held.splice(0)) resolve() },
   setCount(value: number) { count.value = value },
   scrollToIndex: (index: number) => scroller.value!.scrollToIndex(index),
+  /** ?named=1: the list as an editor holds it - every row with a name of its own, which its text and height follow. */
+  names: [] as number[],
+  /** Rows [at, at + removed) replaced by new ones; the pinned row goes with its row. */
+  splice(at: number, removed: number, inserted: number) {
+    rig.names.splice(at, removed, ...Array.from({ length: inserted }, () => rig.nextName++))
+    scroller.value!.replaceRows(at, removed, inserted)
+    pinned.value = pinned.value.flatMap((index) => index < at ? [index] : index < at + removed ? [] : [index + inserted - removed])
+    count.value = rig.names.length
+  },
+  nextName: 0,
+  pin(index: number) { pinned.value = [index] },
+  pinned: () => pinned.value,
 }
 ;(window as unknown as { rig: typeof rig }).rig = rig
 
@@ -30,12 +43,16 @@ const axis = query.get('axis') === 'horizontal' ? 'horizontal' : 'vertical'
 const dir = query.get('dir') ?? 'ltr'
 // ?tall=1: rows of page height, their exact sizes given (rowSizes)
 const isTall = query.get('tall') === '1'
+const isNamed = query.get('named') === '1'
+const isFlow = query.get('flow') === '1'
+if (isNamed) { rig.names = Array.from({ length: count.value }, (_, index) => index); rig.nextName = count.value }
+const nameOf = (index: number) => isNamed ? rig.names[index]! : index
 const extent = (index: number) => isTall ? 900 + (index % 3) * 100 : 24 + (index % 5) * 8
 const rowSizes = isTall ? Float64Array.from({ length: count.value }, (_, index) => extent(index)) : undefined
 
 createApp({
   render: () =>
-    h(WindowedScroller, { ref: scroller, count: count.value, ensureRows, axis, dir, rowSizes, tabindex: 0, id: 'viewport' }, {
-      row: ({ index }: { index: number }) => h('div', { style: axis === 'horizontal' ? `width:${extent(index) * 3}px;height:200px` : `height:${extent(index)}px` }, `row ${index}`),
+    h(WindowedScroller, { ref: scroller, count: count.value, ensureRows, axis, dir, rowSizes, pinnedIndexes: pinned.value, ...(isFlow ? { mode: 'flow' as const } : {}), tabindex: 0, id: 'viewport' }, {
+      row: ({ index }: { index: number }) => isFlow ? `row ${nameOf(index)}` : h('div', { style: axis === 'horizontal' ? `width:${extent(index) * 3}px;height:200px` : `height:${extent(nameOf(index))}px` }, `row ${nameOf(index)}`),
     }),
 }).mount('#app')

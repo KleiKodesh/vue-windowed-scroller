@@ -800,9 +800,10 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * stays pixel-still however many rows changed above it - the update hooks hold it
    * as for any other patch.
    *
-   * A change overlapping the window keeps the side the reader is on: below the change,
-   * the window restarts after it (fill re-grows the rows above); otherwise the window
-   * keeps its top and mounts at most MAX_EXTEND_ROWS of the new rows. A reader whose
+   * A change overlapping the window keeps every mounted row that is left, and the new rows
+   * between them. Past MAX_EXTEND_ROWS new rows it keeps the side the reader is on: below the
+   * change, the window restarts after it (fill re-grows the rows above); otherwise the window
+   * keeps its top and mounts that many of the new rows. A reader whose
    * top row was itself removed is held on the row before the change.
    */
   function replaceRows(at: number, removed: number, inserted: number) {
@@ -817,7 +818,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     } else if (start >= changeEnd) {
       windowStart.value = start + delta
       windowEnd.value = end + delta
-    } else if (readerIndex != null && readerIndex >= changeEnd) {
+    } else if (readerIndex != null && readerIndex >= changeEnd && inserted > MAX_EXTEND_ROWS) {
       windowStart.value = changeEnd + delta
       windowEnd.value = end + delta
     } else {

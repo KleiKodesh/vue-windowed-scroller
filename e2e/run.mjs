@@ -11,7 +11,7 @@ const server = await createServer({
 })
 await server.listen()
 const url = server.resolvedUrls.local[0]
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch({ headless: true, executablePath: process.env.SCROLLER_BROWSER || undefined })
 const results = []
 let failed = 0
 
@@ -159,6 +159,47 @@ try {
     const after = await state(page)
     return { pass: after.last > 200 && after.first > 100, detail: `rows ${after.first}-${after.last}, requests ${after.requests}` }
   })
+
+  // Rows inserted and removed as an editor does it (an Enter, a join): the rows after them keep their elements, only their index moves
+  for (const [kind, query] of [['rows', '?named=1'], ['flowing rows', '?named=1&flow=1']]) await test(`${kind} inserted and removed: only the new rows are drawn, every other keeps its element`, async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 10)
+    return page.evaluate(async (isFlow) => {
+      const { rig } = window, viewport = document.querySelector('#viewport')
+      const patched = () => new Promise((resolve) => setTimeout(resolve))
+      const rowsNow = () => new Map([...viewport.querySelectorAll('.windowed-scroller-row')].map((row) => [Number(row.textContent.match(/\d+/)[0]), row]))
+      const wrongAt = (rows) => [...rows].find(([name, row]) => rig.names[Number(row.dataset.index)] !== name)
+      let state = 7
+      const random = (n) => { state = (Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9) >>> 0; return Math.floor(state / 2 ** 32 * n) }
+      const inView = () => { const box = viewport.getBoundingClientRect(); return [...viewport.querySelectorAll('.windowed-scroller-row:not(.pinned-out-of-window)')].find((row) => row.getBoundingClientRect().bottom > box.top + 1) }
+      let kept = 0, drawn = 0
+      for (let i = 0; i < 300; i++) {
+        const before = rowsNow(), indexes = [...before.values()].map((row) => Number(row.dataset.index)).sort((a, b) => a - b)
+        const shown = inView(), shownIndex = Number(shown.dataset.index), top = shown.getBoundingClientRect().top
+        const at = shownIndex + 1 + random(Math.max(1, indexes.at(-1) - shownIndex)) - (random(3) === 0 ? 30 : 0), kindOf = random(4)
+        if (random(5) === 0) { rig.pin(indexes[random(indexes.length)]); await patched() }
+        const mutated = new Set()
+        const observer = new MutationObserver((records) => { for (const record of records) for (const node of [...record.addedNodes]) mutated.add(node) })
+        observer.observe(viewport, { childList: true, subtree: true, characterData: true })
+        const [removed, inserted] = [[0, 1], [1, 0], [0, 3], [2, 1]][kindOf]
+        rig.splice(at, removed, inserted)
+        await patched()
+        observer.disconnect()
+        const after = rowsNow(), wrong = wrongAt(after)
+        if (wrong) return { pass: false, detail: `step ${i}: row ${wrong[0]} stands at ${wrong[1].dataset.index}` }
+        for (const [name, row] of after) {
+          if (before.has(name)) { if (before.get(name) !== row) return { pass: false, detail: `step ${i}: row ${name} drawn again (${removed} at ${at} became ${inserted})` }; kept++ }
+          else drawn++
+        }
+        if (shown.isConnected && shownIndex < at && Math.abs(shown.getBoundingClientRect().top - top) > 1) return { pass: false, detail: `step ${i}: the reader's row moved ${shown.getBoundingClientRect().top - top}px` }
+        const names = new Set(after.keys())
+        if (!isFlow && !names.has(rig.names[Number(inView().dataset.index)])) return { pass: false, detail: `step ${i}: nothing shown` }
+        for (const index of rig.pinned()) if (!names.has(rig.names[index])) return { pass: false, detail: `step ${i}: the pinned row is gone` }
+        if (i % 40 === 39) { await rig.scrollToIndex(1000 + random(8000)); await patched() }
+      }
+      return { pass: true, detail: `300 changes: ${kept} rows kept, ${drawn} drawn` }
+    }, query.includes('flow'))
+  }, query)
 
   // Across: the rows side by side, starting at the right of a right-to-left viewport.
   const sideways = (page) => page.evaluate(() => {

@@ -104,7 +104,7 @@ go to the scrolling viewport element.
 
 `scrollToIndex(index, { offsetPx?, align? })` (resolves `true` when landed, `false` when superseded),
 `revealIndex(index)` (nearest-edge, for keyboard highlight), `replaceRows(at, removed, inserted)`
-(rows inserted/removed mid-list, e.g. a tree expanding, reader's row held still), `nudge(px)`,
+(rows inserted/removed mid-list, e.g. a tree expanding or a paragraph split: the reader's row is held still, every other row keeps its element), `nudge(px)`,
 `readFirstVisible()`, `isRowRendered(index)`, `isRowFullyVisible(index)`, `rowElement(index)`,
 `isLanding()`, `renderedRange`, `scrollerElement`, `scrollbarElement`, `barTargetAt(clientY)`, `thumbRect()`.
 
