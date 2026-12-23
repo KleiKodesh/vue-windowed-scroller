@@ -201,6 +201,47 @@ try {
     }, query.includes('flow'))
   }, query)
 
+  await test('1,000 rows inserted one by one at the same place: the rows mounted stay bounded', async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 10)
+    return page.evaluate(async () => {
+      const { rig } = window, viewport = document.querySelector('#viewport'), mounted = () => viewport.querySelectorAll('.windowed-scroller-row').length
+      const before = mounted(), box = viewport.getBoundingClientRect()
+      const shown = [...viewport.querySelectorAll('.windowed-scroller-row')].filter((row) => row.getBoundingClientRect().top >= box.top)
+      const reader = shown[0], top = reader.getBoundingClientRect().top, at = Number(shown[2].dataset.index)
+      let most = before
+      for (let i = 0; i < 1000; i++) {
+        rig.splice(at, 0, 1)
+        await new Promise((resolve) => setTimeout(resolve))
+        most = Math.max(most, mounted())
+      }
+      const moved = Math.abs(reader.getBoundingClientRect().top - top)
+      return { pass: most <= before + 60 && reader.isConnected && moved <= 1, detail: `${before} rows before, at most ${most}, ${mounted()} after; the reader's row moved ${moved}px` }
+    })
+  }, '?named=1')
+
+  await test('two changes before one patch, the second of 400 rows above the reader: the reader keeps their row', async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 10)
+    // the rows above are there to change once the reader has moved down among them
+    await wheel(page, 300, 300, 2)
+    return page.evaluate(async () => {
+      const { rig } = window, viewport = document.querySelector('#viewport')
+      const told = []
+      for (const first of [1, 40]) {
+        const box = viewport.getBoundingClientRect(), rows = [...viewport.querySelectorAll('.windowed-scroller-row')].sort((a, b) => a.dataset.index - b.dataset.index)
+        const reader = rows.find((row) => row.getBoundingClientRect().bottom > box.top + 1), top = reader.getBoundingClientRect().top
+        const at = Number(reader.dataset.index) - 3
+        rig.splice(at, 0, first)
+        rig.splice(at, 0, 400)
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        const moved = reader.isConnected ? Math.abs(reader.getBoundingClientRect().top - top) : null
+        told.push(moved)
+      }
+      return { pass: told.every((moved) => moved !== null && moved <= 1), detail: `the reader's row moved ${told.map((moved) => moved === null ? '(gone)' : `${moved}px`).join(', ')}` }
+    })
+  }, '?named=1')
+
   // Across: the rows side by side, starting at the right of a right-to-left viewport.
   const sideways = (page) => page.evaluate(() => {
     const viewport = document.querySelector('#viewport')

@@ -812,7 +812,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const start = windowStart.value
     const end = windowEnd.value
     const viewport = options.viewport()
-    const readerIndex = viewport && end > start ? findRowIndexAt(axis.scroll(viewport), false) : null
+    // a change before this one not patched yet: its new rows have no element to look at - the anchor moved with its row then
+    const readerIndex = viewport && end > start ? findRowIndexAt(axis.scroll(viewport), false) ?? anchor?.index ?? null : null
     if (end <= at) {
       // Wholly below the window: nothing mounted moves.
     } else if (start >= changeEnd) {
@@ -841,6 +842,19 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
           : null
       }
     }
+    if (windowEnd.value - windowStart.value > end - start) void trimAfterPatch()
+  }
+
+  /**
+   * A change that grew the window: once the new rows are drawn, those far outside the viewport go, so that a held Enter mounts no more
+   * rows than scrolling does. VS Code: viewLayer.ts RenderedLinesCollection.onLinesInserted takes as many lines off the end as came in.
+   */
+  async function trimAfterPatch() {
+    await whenPatched()
+    const viewport = options.viewport()
+    if (!viewport) return
+    trimTop(viewport)
+    trimBottom(viewport)
   }
 
   return {
