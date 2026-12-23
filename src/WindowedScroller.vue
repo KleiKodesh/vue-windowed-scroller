@@ -274,6 +274,7 @@ const {
   findRowIndexAt,
   rememberAnchor,
   holdAnchor,
+  holdAnchorThroughCut,
   holdAnchorThroughScroll,
   takeOwnScroll,
   whenExtended,
@@ -439,6 +440,14 @@ function barTargetAt(clientY: number): WindowedScrollerBarTarget | null {
 // corrects any such shift against the last anchor; on a plain reader scroll the
 // anchor row has not moved within the content and the hold is a no-op.
 function onViewportScroll() {
+  // The browser cut the position, the content being too short for it: the reader did not move. Their place is held, and what is
+  // below it filled, which gives the room back.
+  if (holdAnchorThroughCut()) {
+    bar.syncFromViewport()
+    syncCrossBar()
+    fill()
+    return
+  }
   // Read before the hold below can move it: was this scroll our own hold's?
   const isOwnHold = takeOwnScroll()
   holdAnchorThroughScroll()
@@ -540,7 +549,7 @@ function nudge(px: number): void {
     // The new place is the anchor NOW, not when the scroll event arrives a frame later:
     // a layout change before that (rows mounting above, a re-wrap) is held against the
     // anchor and would put the view back where the nudge started.
-    rememberAnchor()
+    rememberAnchor(true)
   })
 }
 

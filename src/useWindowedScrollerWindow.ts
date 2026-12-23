@@ -234,10 +234,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * Keeps the previous anchor when no row can be found: before a patch the window
    * range already names rows that are not in the DOM yet, so the lookup can fail
    * while the previous anchor's row is still right there to be held.
+   *
+   * Keeps it too while the viewport stands where the browser cut it (isCut) and rows below are still to be mounted: they
+   * bring the room, and the next hold the reader's place. `isMoved`: the view was put somewhere else on purpose.
    */
-  function rememberAnchor() {
+  function rememberAnchor(isMoved = false) {
     const viewport = options.viewport()
     if (!viewport) return
+    if (!isMoved && isCut(viewport) && windowEnd.value < options.count()) return
+    cutScroll = null
     isPinnedToEnd = isViewportAtListEnd(viewport)
     const scroll = axis.scroll(viewport)
     const index = findRowIndexAt(scroll, false)
@@ -250,6 +255,24 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       anchor = { index, offsetTop: measuredTop(viewport, row), offsetHeight: axis.size(row), scrollTop: scroll }
       if (!isOwnHold) textAnchor = findTextAnchor(viewport, row)
     }
+  }
+
+  /** Where the browser cut a hold's write: the content was too short for the reader's place. */
+  let cutScroll: number | null = null
+
+  /**
+   * The browser cut the scroll position: the content became too short for the remembered one, and the viewport stands at its
+   * end (or still where a hold was cut, the content longer again). VS Code has no such state: its model sets the scroll height
+   * and scrollTop together (scrollable.ts ScrollState, validateScrollPosition); here the browser cuts during layout, and its
+   * scroll event comes before the resize observer. A reader who scrolls to that very end at the same moment looks the same: the
+   * hold wins for that one event, for a wrong hold is undone by the reader's next scroll, a lost place by nothing.
+   */
+  function isCut(viewport: HTMLElement): boolean {
+    if (!anchor || axis.isHorizontal) return false
+    const scroll = axis.scroll(viewport)
+    if (cutScroll != null && Math.abs(scroll - cutScroll) <= 1) return true
+    const end = axis.scrollSize(viewport) - axis.client(viewport)
+    return end < anchor.scrollTop - 1 && scroll >= end - 1
   }
 
   // ── Text anchor ───────────────────────────────────────────────────────────────
@@ -334,17 +357,25 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     return null
   }
 
-  /** Puts the anchored character back at its distance below the viewport's top. True when it could. */
-  function holdTextAnchor(viewport: HTMLElement, row: HTMLElement): boolean {
+  /** Puts the anchored character back at its distance below the viewport's top. The position that takes (the content may end before it), null when it cannot. */
+  function holdTextAnchor(viewport: HTMLElement, row: HTMLElement): number | null {
     const text = textAnchor
-    if (!text || !row.contains(text.node)) return false
+    if (!text || !row.contains(text.node)) return null
     const top = textTop(text.node, text.offset)
-    if (top == null) return false
+    if (top == null) return null
     const delta = Math.round((top - viewport.getBoundingClientRect().top - text.top) / cssZoom(viewport))
     const before = axis.scroll(viewport)
     if (delta !== 0) viewport.scrollTop += delta
     noteHold(viewport, before)
-    return true
+    return Math.max(0, before + delta)
+  }
+
+  /** The hold's position as the anchor's: the wanted one where the browser cut it, else where the viewport is. */
+  function noteScroll(viewport: HTMLElement, wanted: number): number {
+    const scroll = axis.scroll(viewport)
+    const isShort = !axis.isHorizontal && scroll < wanted - 1
+    cutScroll = isShort ? scroll : null
+    return isShort ? wanted : scroll
   }
 
   /**
@@ -378,13 +409,14 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (!row) return
     const height = axis.size(row)
     // A re-wrapped row: hold the reader's words, not a pixel offset into the row.
-    if (height !== anchor.offsetHeight && holdTextAnchor(viewport, row)) {
+    const held = height !== anchor.offsetHeight ? holdTextAnchor(viewport, row) : null
+    if (held != null) {
       anchor.offsetTop = measuredTop(viewport, row)
       anchor.offsetHeight = height
-      anchor.scrollTop = axis.scroll(viewport)
+      anchor.scrollTop = noteScroll(viewport, held)
       return
     }
-    if (isReaderFree && height === anchor.offsetHeight && Math.abs(measuredTop(viewport, row) - anchor.offsetTop) <= HOLD_EPSILON_PX) return
+    if (isReaderFree && !isCut(viewport) && height === anchor.offsetHeight && Math.abs(measuredTop(viewport, row) - anchor.offsetTop) <= HOLD_EPSILON_PX) return
     const offsetInto = anchor.scrollTop - anchor.offsetTop
     const scaled = anchor.offsetHeight > 0 && height !== anchor.offsetHeight
       ? Math.round(offsetInto * (height / anchor.offsetHeight))
@@ -398,15 +430,22 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     noteHold(viewport, before)
     anchor.offsetTop = measuredTop(viewport, row)
     anchor.offsetHeight = height
-    anchor.scrollTop = axis.scroll(viewport)
+    anchor.scrollTop = noteScroll(viewport, expected)
   }
 
   /**
    * On a scroll event, before the new position is remembered: the reader's scroll
    * is real and must be kept, so only a shift of the anchor row within the content
    * (a layout change that landed between the scroll and the observer that would
-   * hold it) is corrected, relatively.
+   * hold it) is corrected, relatively. A scroll that is the browser's cut (isCut) is not the reader's: the place is held
+   * absolutely, as after a patch. Asked before takeOwnScroll, which forgets the reader's words on a reader's scroll. True then.
    */
+  function holdAnchorThroughCut(): boolean {
+    const viewport = options.viewport()
+    if (!viewport || !isCut(viewport)) return false
+    holdAnchor()
+    return true
+  }
   function holdAnchorThroughScroll() {
     const viewport = options.viewport()
     if (!viewport || !anchor) return
@@ -564,7 +603,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         ? Math.ceil(axis.rectEnd(rowRect, viewportRect) / zoom + scroll - axis.client(viewport) + offset)
         : Math.max(0, Math.round(axis.rectStart(rowRect, viewportRect) / zoom + scroll + offset)))
     endLandingRequest(generation)
-    rememberAnchor()
+    rememberAnchor(true)
     fill()
     return true
   }
@@ -937,6 +976,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     findRowIndexAt,
     rememberAnchor,
     holdAnchor,
+    holdAnchorThroughCut,
     holdAnchorThroughScroll,
     takeOwnScroll,
     whenExtended,

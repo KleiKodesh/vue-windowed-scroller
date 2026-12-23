@@ -286,6 +286,47 @@ try {
     return { pass: told.every((one) => Math.abs(one.moved - by) <= 1), detail: told.map((one) => `row ${one.from}: ${one.moved}`).join(', ') }
   }, '', smoothBrowser)
 
+  // Heights change with no patch of the component, as a line height or a font does; the content shorter than the reader's place: the browser
+  // cuts scrollTop to its end, and that scroll event comes before the resize observer
+  await test('heights up and back: the reader stays on their row', async (page) => {
+    await page.addStyleTag({ content: '.windowed-scroller-row > * { zoom: var(--up, 1) }' })
+    const told = []
+    for (const index of [5000, 7000, 3000]) {
+      await page.evaluate((index) => window.rig.scrollToIndex(index), index)
+      await frames(page, 60)
+      const before = await topRow(page)
+      for (const up of ['8', '1']) {
+        await page.evaluate((up) => document.documentElement.style.setProperty('--up', up), up)
+        await frames(page, 60)
+      }
+      told.push({ before, after: await topRow(page) })
+    }
+    return { pass: told.every(({ before, after }) => before && after && before.index === after.index && Math.abs(before.top - after.top) <= 1), detail: told.map(({ before, after }) => `row ${before?.index} at ${before?.top} -> ${after?.index} at ${after?.top}`).join(', ') }
+  })
+
+  await test('the rows below shrink near the end of the mounted ones, and more come: the reader is back on their row', async (page) => {
+    await page.addStyleTag({ content: '.flat { height: 2px !important }' })
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 60)
+    // a source that fails: no more rows yet, and no blank for them either
+    await setMode(page, 'fail')
+    await page.evaluate(() => { const viewport = document.querySelector('#viewport'); viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight - 900 })
+    await frames(page, 20)
+    const before = await topRow(page)
+    const cut = await page.evaluate(async (index) => {
+      const viewport = document.querySelector('#viewport'), wanted = viewport.scrollTop
+      window.rig.mode = 'ok'
+      let at = wanted
+      viewport.addEventListener('scroll', () => { at = Math.min(at, viewport.scrollTop) }, { capture: true })
+      for (const row of viewport.querySelectorAll('.windowed-scroller-row')) if (Number(row.dataset.index) > index) row.firstElementChild.classList.add('flat')
+      for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame)
+      return { wanted, at }
+    }, before.index)
+    await frames(page, 60)
+    const after = await topRow(page)
+    return { pass: cut.at < cut.wanted - 1 && before.index === after?.index && Math.abs(before.top - after.top) <= 1, detail: `row ${before.index} at ${before.top}, scrollTop ${cut.wanted} cut to ${cut.at}, then row ${after?.index} at ${after?.top}` }
+  })
+
   await test('across, right to left: a jump lands its row at the right edge', async (page) => {
     await page.evaluate(() => window.rig.scrollToIndex(5000))
     await frames(page, 10)
