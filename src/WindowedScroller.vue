@@ -69,7 +69,7 @@
  * start (CSS scroll snapping, proximity).
  */
 import { useScrollerHostWindow, useScrollerOptions } from './config'
-import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, useAttrs, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch, type ComponentPublicInstance } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { useElementResizeObserver } from './useElementResizeObserver'
 import { createScrollAxis, type WindowedScrollerAxis } from './windowedScrollerAxis'
@@ -356,24 +356,7 @@ const renderedGroups = computed<RenderedGroup[]>(() => {
 // changing height, a zoom arriving through attrs — is bracketed so the reader's row
 // ends up exactly where it was. Synchronous around the patch, so nothing (scroll
 // events, resize observers, paint) ever sees an un-held layout.
-/** The host's live test asks for timings (set by its rig only): the update's and the observer's share of a frame. */
-const isTimed = () => (globalThis as { __pagedViewTimings?: boolean }).__pagedViewTimings === true
-let updateBegan = 0
-// rig only: what changed for an update (the live test names what made a costly one)
-const attrs = useAttrs()
-let lastSeen: Record<string, unknown> = {}
-let updateCause = ''
-function seen(): Record<string, unknown> {
-  return { count: props.count, rowSizes: props.rowSizes, pinned: props.pinnedIndexes.join(), start: windowStart.value, end: windowEnd.value,
-    top: placeholderTopPx.value, bottom: placeholderBottomPx.value, attrs: JSON.stringify(attrs) }
-}
 onBeforeUpdate(() => {
-  updateBegan = performance.now()
-  if (isTimed()) {
-    const now = seen()
-    updateCause = Object.keys(now).filter((key) => now[key] !== lastSeen[key]).join(',') || 'slots'
-    lastSeen = now
-  }
   rememberAnchor()
 })
 onUpdated(() => {
@@ -381,7 +364,6 @@ onUpdated(() => {
   holdAnchor()
   bar.syncFromViewport()
   syncCrossBar()
-  if (isTimed() && performance.now() - updateBegan > 2) performance.measure(`scroller update ${updateCause}`, { start: updateBegan, end: performance.now() })
 })
 
 // ── The scrollbar ──────────────────────────────────────────────────────────────
@@ -457,7 +439,6 @@ function barTargetAt(clientY: number): WindowedScrollerBarTarget | null {
 // corrects any such shift against the last anchor; on a plain reader scroll the
 // anchor row has not moved within the content and the hold is a no-op.
 function onViewportScroll() {
-  const began = performance.now()
   // Read before the hold below can move it: was this scroll our own hold's?
   const isOwnHold = takeOwnScroll()
   holdAnchorThroughScroll()
@@ -470,8 +451,6 @@ function onViewportScroll() {
   // Scrollable.setScrollPositionNow: no event when the position is the same). Filling here mounted rows in the scroll event's task,
   // right after the layout the hold caused (62 ms task, KleiKodeshProject run 50694411197).
   if (!isOwnHold) fill()
-  if ((globalThis as { __pagedViewTimings?: boolean }).__pagedViewTimings && performance.now() - began > 2)
-    performance.measure(`scroller scroll ${isOwnHold ? 'own hold' : 'reader'}`, { start: began, end: performance.now() })
   if (isOwnHold) return
   hasMovedSinceMoveEnd = true
   emit('move', currentMoveSource())
@@ -649,14 +628,12 @@ function isViewportCovered(viewport: HTMLElement): boolean {
 }
 onBeforeUnmount(() => { if (fillFrame !== null) fillView?.cancelAnimationFrame(fillFrame) })
 useElementResizeObserver(contentElement, (entries) => {
-  const began = performance.now()
   const box = entries[entries.length - 1]?.contentRect
   const extent = box ? (isHorizontal ? box.width : box.height) : null
   const change = extent != null && lastContentExtent != null ? extent - lastContentExtent : null
   if (extent != null) lastContentExtent = extent
   const isReported = change != null && reportedResizePx !== 0 && Math.abs(change - reportedResizePx) <= 1
   const movesView = reportedResizeMovesView
-  const reportedPx = reportedResizePx
   reportedResizePx = 0
   reportedResizeMovesView = false
   // only rows below the window changed, as the host told: the rows shown did not move - the scrollbar only (VS Code adjusts
@@ -668,8 +645,6 @@ useElementResizeObserver(contentElement, (entries) => {
   if (!isReported) fillAfterResize()
   bar.syncFromViewport()
   syncCrossBar()
-  if (isTimed() && performance.now() - began > 2)
-    performance.measure(`scroller content resized ${isReported ? 'told' : 'not told'} ${change} told ${reportedPx}`, { start: began, end: performance.now() })
 })
 useElementResizeObserver(viewportElement, () => { fill(); syncCrossBar() })
 
