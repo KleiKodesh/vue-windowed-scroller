@@ -162,8 +162,14 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   }
 
   /** The count shrank (a book change): drop rows that no longer exist. */
+  /** The window kept within the list; one wholly past its end goes back onto the last rows (never empty while there are rows). */
   function clampToCount() {
     const count = options.count()
+    if (count > 0 && windowStart.value >= count && windowEnd.value > windowStart.value) {
+      windowStart.value = blockStartOf(Math.max(0, count - (windowEnd.value - windowStart.value)))
+      windowEnd.value = count
+      return
+    }
     if (windowEnd.value > count) windowEnd.value = count
     if (windowStart.value > windowEnd.value) windowStart.value = windowEnd.value
   }
@@ -171,21 +177,25 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   /**
    * Binary search over the mounted window, which is in index order and therefore in
    * position order. `fully` wants the first row starting at or below `top`; otherwise
-   * the first row with any part below it.
+   * the first row with any part below it; past the last one, the last. Rows not drawn yet
+   * (a change not patched) are stepped over.
    */
   function findRowIndexAt(top: number, fully: boolean): number | null {
     let low = windowStart.value
     let high = windowEnd.value - 1
-    if (high < low) return null
-    while (low < high) {
+    let found: number | null = null
+    let last: number | null = null
+    while (low <= high) {
       const middle = (low + high) >> 1
-      const row = options.rowElement(middle)
-      if (!row) return null
+      let drawn = middle
+      while (drawn <= high && !options.rowElement(drawn)) drawn++
+      if (drawn > high) { high = middle - 1; continue }
+      const row = options.rowElement(drawn)!
       const rowIsAbove = fully ? axis.offset(row) < top : axis.offset(row) + axis.size(row) <= top
-      if (rowIsAbove) low = middle + 1
-      else high = middle
+      if (rowIsAbove) { last = drawn; low = drawn + 1 }
+      else { found = drawn; high = middle - 1 }
     }
-    return options.rowElement(low) ? low : null
+    return found ?? last
   }
 
   // ── Anchor ────────────────────────────────────────────────────────────────────
@@ -199,6 +209,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * would not stay at the end.
    */
   let isPinnedToEnd = false
+  /** The anchor stands in for a removed row until the patch. */
+  let isAnchorAtRemoved = false
 
   function isViewportAtListEnd(viewport: HTMLElement) {
     // A list at the very top is never "at its end": while its rows still fit the viewport (a search streaming in its first
@@ -229,9 +241,11 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   /**
    * The reader's row is wherever the viewport is now. Call before the DOM changes.
    *
-   * Keeps the previous anchor when no row can be found: before a patch the window
-   * range already names rows that are not in the DOM yet, so the lookup can fail
-   * while the previous anchor's row is still right there to be held.
+   * A scroll since the last look stands, though rows changed in the same tick: VS Code drops the
+   * viewport start it would restore when the reader scrolls (viewModelImpl.ts onDidScroll:
+   * _viewportStart.invalidate; _captureStableViewport asks isValid).
+   * Keeps the previous anchor when no row can be found, and when the row the reader was on was just
+   * removed (still on the screen until the patch): replaceRows anchored the row before the change.
    */
   function rememberAnchor() {
     const viewport = options.viewport()
@@ -241,6 +255,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const index = findRowIndexAt(scroll, false)
     const row = index != null ? options.rowElement(index) : null
     if (row && index != null) {
+      if (isAnchorAtRemoved && anchor && anchor.scrollTop === scroll) return
       // The scroll our own hold set is not the reader moving: keep the same words
       // anchored, or each hold would hand the anchor to whichever character the
       // re-wrap left at the top, and the reader's words would walk a line per step.
@@ -333,6 +348,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * text, and a tall row would visibly slide under the reader.
    */
   function holdAnchor() {
+    isAnchorAtRemoved = false
     const viewport = options.viewport()
     if (!viewport) return
     if (isPinnedToEnd && windowEnd.value >= options.count()) {
@@ -804,9 +820,12 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * between them. Past MAX_EXTEND_ROWS new rows it keeps the side the reader is on: below the
    * change, the window restarts after it (fill re-grows the rows above); otherwise the window
    * keeps its top and mounts that many of the new rows. A reader whose
-   * top row was itself removed is held on the row before the change.
+   * top row was itself removed is held on the row before the change; so is a window whose rows were
+   * all removed with no row after them (the end of the list deleted).
    */
   function replaceRows(at: number, removed: number, inserted: number) {
+    // where the reader is now: they may have scrolled since the last look
+    rememberAnchor()
     const delta = inserted - removed
     const changeEnd = at + removed
     const start = windowStart.value
@@ -822,6 +841,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     } else if (readerIndex != null && readerIndex >= changeEnd && inserted > MAX_EXTEND_ROWS) {
       windowStart.value = changeEnd + delta
       windowEnd.value = end + delta
+    } else if (at > 0 && inserted === 0 && start >= at && changeEnd >= options.count()) {
+      windowStart.value = blockStartOf(at - 1)
+      windowEnd.value = at
     } else {
       windowStart.value = Math.min(start, at)
       // Few new rows: keep the mounted rows after them too. Many: mount a screenful's
@@ -840,21 +862,28 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         anchor = row && viewport
           ? { index: previous, offsetTop: measuredTop(viewport, row), offsetHeight: axis.size(row), scrollTop: axis.scroll(viewport) }
           : null
+        isAnchorAtRemoved = anchor !== null
       }
     }
-    if (windowEnd.value - windowStart.value > end - start) void trimAfterPatch()
+    if (windowStart.value !== start || windowEnd.value !== end) void settleAfterPatch()
   }
 
   /**
-   * A change that grew the window: once the new rows are drawn, those far outside the viewport go, so that a held Enter mounts no more
-   * rows than scrolling does. VS Code: viewLayer.ts RenderedLinesCollection.onLinesInserted takes as many lines off the end as came in.
+   * A change that moved or grew the window: once the new rows are drawn, the window is within the list (two changes before one patch
+   * leave the count as it was, and no count change comes to ask), and the rows far outside the viewport go, so that a held Enter mounts
+   * no more rows than scrolling does. VS Code: viewLayer.ts RenderedLinesCollection.onLinesInserted takes as many lines off the end as came in.
    */
-  async function trimAfterPatch() {
+  async function settleAfterPatch() {
     await whenPatched()
+    const { value: start } = windowStart, { value: end } = windowEnd
+    clampToCount()
+    if (windowStart.value !== start || windowEnd.value !== end) await whenPatched()
     const viewport = options.viewport()
-    if (!viewport) return
+    // a landing on its way: its rows are far from the viewport until it scrolls to them (it fills the window itself)
+    if (!viewport || (landingAskedFor != null && landingAskedFor === landingGeneration)) return
     trimTop(viewport)
     trimBottom(viewport)
+    fill()
   }
 
   return {

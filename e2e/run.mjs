@@ -242,6 +242,74 @@ try {
     })
   }, '?named=1')
 
+  // A scroll, or a jump, in the same tick as a change above: both stand
+  await test('a scroll and a change above the reader in one tick, in either order: the scroll stays', async (page) => page.evaluate(async () => {
+    const { rig } = window, viewport = document.querySelector('#viewport')
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const readerNow = () => { const box = viewport.getBoundingClientRect(), row = [...viewport.querySelectorAll('.windowed-scroller-row')].find((one) => one.getBoundingClientRect().bottom > box.top + 1); return { row, name: rig.names[Number(row.dataset.index)], index: Number(row.dataset.index), top: row.getBoundingClientRect().top - box.top } }
+    const told = []
+    let state = 3
+    const random = (n) => { state = (Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9) >>> 0; return Math.floor(state / 2 ** 32 * n) }
+    for (let i = 0; i < 120; i++) {
+      await rig.scrollToIndex(2000 + random(5000))
+      await wait(20)
+      const start = readerNow(), isScrollFirst = i % 2 === 0, by = 300 + random(500)
+      const change = () => rig.splice(start.index - 1 - random(5), random(3) === 0 ? 1 : 0, 1 + random(250))
+      let wanted
+      if (isScrollFirst) { viewport.scrollTop += by; wanted = readerNow(); change() } else { change(); viewport.scrollTop += by; const box = viewport.getBoundingClientRect(); const row = [...viewport.querySelectorAll('.windowed-scroller-row')].find((one) => one.getBoundingClientRect().bottom > box.top + 1); wanted = { row, name: Number(row.textContent.match(/\d+/)[0]), top: row.getBoundingClientRect().top - box.top } }
+      await wait(40)
+      const now = readerNow()
+      if (now.name !== wanted.name || Math.abs(now.top - wanted.top) > 1) told.push(`${isScrollFirst ? 'scroll first' : 'change first'}: row ${wanted.name} at ${Math.round(wanted.top)} became row ${now.name} at ${Math.round(now.top)}`)
+    }
+    return { pass: told.length === 0, detail: told.length === 0 ? '120 of 120' : `${told.length} of 120 undone: ${told.slice(0, 3).join('; ')}` }
+  }), '?named=1')
+
+  await test('a change and a jump in one tick: the jump lands on its row', async (page) => page.evaluate(async () => {
+    const { rig } = window, viewport = document.querySelector('#viewport')
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const told = []
+    let state = 9
+    const random = (n) => { state = (Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9) >>> 0; return Math.floor(state / 2 ** 32 * n) }
+    for (let i = 0; i < 192; i++) {
+      await rig.scrollToIndex(2000 + random(5000))
+      await wait(15)
+      const first = Number([...viewport.querySelectorAll('.windowed-scroller-row')][30].dataset.index)
+      rig.splice(first + random(40) - 20, random(4), random(60))
+      const target = first + random(80) - 40
+      const said = await rig.scrollToIndex(target)
+      await wait(20)
+      const row = viewport.querySelector(`.windowed-scroller-row[data-index="${target}"]`), at = row ? Math.round(row.getBoundingClientRect().top - viewport.getBoundingClientRect().top) : null
+      if (said !== true || at === null || Math.abs(at) > 1) told.push(`row ${target}: said ${said}, at ${at}`)
+    }
+    return { pass: told.length === 0, detail: told.length === 0 ? '192 of 192' : `${told.length} of 192: ${told.slice(0, 3).join('; ')}` }
+  }), '?named=1')
+
+  // The end of the list deleted under the reader, in every order the changes can come before one patch
+  for (const isRevealed of [false, true]) await test(`the reader at the end, the rows there deleted: the last rows are shown${isRevealed ? ', the caret revealed' : ''}`, async (page) => page.evaluate(async (reveals) => {
+    const { rig } = window, viewport = document.querySelector('#viewport')
+    const told = []
+    const cases = [['the tail goes', [[0.75, 0.25, 0]]], ['the tail goes and one row comes', [[0.75, 0.25, 0.0001]]], ['the tail goes and comes back', [[0.75, 0.25, 0], [0.75, 0, 0.25]]],
+      ['the tail goes, another comes shorter', [[0.75, 0.25, 0], [0.75, 0, 0.1]]], ['all but the first row goes', [[0.0001, 0.9999, 0]]], ['the end goes in two', [[0.9, 0.1, 0], [0.5, 0.4, 0]]]]
+    for (const [name, changes] of cases) {
+      const count = rig.names.length < 5000 ? (rig.splice(rig.names.length, 0, 10000 - rig.names.length), 10000) : rig.names.length
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await rig.scrollToIndex(count - 1)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      for (const [at, removed, inserted] of changes) {
+        const from = Math.max(1, Math.round(at * count))
+        rig.splice(from, Math.min(rig.names.length - from, Math.round(removed * count)), Math.round(inserted * count))
+      }
+      if (reveals) void rig.scrollToIndex(Math.max(0, Math.min(rig.names.length, Math.round(changes.at(-1)[0] * count)) - 1))
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      const box = viewport.getBoundingClientRect()
+      const rows = [...viewport.querySelectorAll('.windowed-scroller-row')], shown = rows.filter((row) => row.getBoundingClientRect().bottom > box.top && row.getBoundingClientRect().top < box.bottom)
+      const wrong = rows.find((row) => rig.names[Number(row.dataset.index)] !== Number(row.textContent.match(/\d+/)?.[0]))
+      const covered = shown.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0)
+      if (wrong || shown.length === 0 || (rig.names.length > 100 && covered < box.height - 2)) told.push(`${name}: ${rows.length} rows, ${shown.length} in view over ${Math.round(covered)} of ${Math.round(box.height)}px${wrong ? `, row ${wrong.dataset.index} wrong` : ''}`)
+    }
+    return { pass: told.length === 0, detail: told.join('; ') || `${cases.length} cases, the view covered in each` }
+  }, isRevealed), '?named=1')
+
   // Across: the rows side by side, starting at the right of a right-to-left viewport.
   const sideways = (page) => page.evaluate(() => {
     const viewport = document.querySelector('#viewport')
