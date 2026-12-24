@@ -211,8 +211,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   /** The anchor stands in for a removed row until the patch. */
   let isAnchorAtRemoved = false
   /**
-   * Rows came or went by replaceRows, not patched yet: at the list's end too the reader's row is what is held. The end is held for rows
-   * that stream in after it. VS Code: an edit leaves the scroll position as it is, at the text's end too (viewModelImpl.ts
+   * Rows came or went by replaceRows, and the view was not scrolled since: at the list's end too the reader's row is what is held, also
+   * while the new rows take their heights. The end is held for rows that stream in after it. VS Code: an edit leaves the scroll position as it is, at the text's end too (viewModelImpl.ts
    * onDidChangeContentOrInjectedText puts the first visible line back only in an editor that is not the one typed in).
    */
   let isRowsReplaced = false
@@ -354,7 +354,6 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    */
   function holdAnchor() {
     isAnchorAtRemoved = false
-    isRowsReplaced = false
     const viewport = options.viewport()
     if (!viewport) return
     if (isPinnedToEnd && windowEnd.value >= options.count()) {
@@ -402,6 +401,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (delta !== 0) axis.setScroll(viewport, axis.scroll(viewport) + delta)
   }
 
+  /** The view was scrolled, by the reader or a landing: where it is now says again whether the end is what is read. */
+  function viewScrolled(): void { isRowsReplaced = false }
+
   /** The viewport is where our last hold left it - a scroll event now is that hold's, not a move. */
   function isHeldScrollTop(): boolean {
     const viewport = options.viewport()
@@ -414,6 +416,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   // must not apply: two jumps in flight would otherwise resolve in fetch order, and
   // the earlier one would yank the view away from where the reader just went.
   let landingGeneration = 0
+  /** The row the newest landing goes to: replaceRows moves it with the list while its rows are asked for. */
+  let landingRow: { index: number } | null = null
 
   /**
    * Asks for rows, then applies a window change and waits for its render. False —
@@ -480,6 +484,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (count <= 0) return false
     const target = Math.max(0, Math.min(index, count - 1))
     const generation = ++landingGeneration
+    const goal = landingRow = { index: target }
     const viewportNow = options.viewport()
     const edge = viewportNow ? edgePx(viewportNow) : MIN_EDGE_PX
     const wantEnd = Math.min(count, target + rowsCovering(target, 1, edge + (viewportNow ? axis.client(viewportNow) : 0), ROWS_BELOW_ON_REBUILD))
@@ -490,22 +495,23 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       // row instead of mounting an empty window beyond it — a blank screen.
       let isTargetPastEnd = false
       const applied = await prepareWindow(generation, start, wantEnd, (alignedStart) => {
-        if (target >= options.count()) { isTargetPastEnd = true; return }
+        const shift = goal.index - target
+        if (goal.index >= options.count()) { isTargetPastEnd = true; return }
         // Nothing to hold through the rebuild: the view is leaving wherever it was. The blank of an
         // extension this landing supersedes goes too.
         clearPlaceholders()
         anchor = null
         isPinnedToEnd = false
-        windowStart.value = alignedStart
-        windowEnd.value = Math.min(wantEnd, options.count())
+        windowStart.value = shift === 0 ? alignedStart : blockStartOf(Math.max(0, alignedStart + shift))
+        windowEnd.value = Math.min(wantEnd + shift, options.count())
       }, true)
       if (isTargetPastEnd) return landAt(options.count() - 1, { align: landing.align ?? 'end' })
       if (!applied) return landingNotApplied()
     } else if (windowEnd.value < wantEnd) {
       let isTargetPastEnd = false
       const applied = await prepareWindow(generation, windowEnd.value, wantEnd, () => {
-        if (target >= options.count()) { isTargetPastEnd = true; clampToCount(); return }
-        windowEnd.value = Math.min(wantEnd, options.count())
+        if (goal.index >= options.count()) { isTargetPastEnd = true; clampToCount(); return }
+        windowEnd.value = Math.min(Math.max(windowEnd.value, wantEnd + goal.index - target), options.count())
         clampToCount()
       })
       if (isTargetPastEnd) return landAt(options.count() - 1, { align: landing.align ?? 'end' })
@@ -519,7 +525,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       return false
     }
     const viewport = options.viewport()
-    const row = options.rowElement(target)
+    const row = options.rowElement(goal.index)
     if (!viewport || !row) {
       endLandingRequest(generation)
       return false
@@ -543,6 +549,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         ? Math.ceil(axis.rectEnd(rowRect, viewportRect) / zoom + scroll - axis.client(viewport) + offset)
         : Math.max(0, Math.round(axis.rectStart(rowRect, viewportRect) / zoom + scroll + offset)))
     endLandingRequest(generation)
+    viewScrolled()
     rememberAnchor()
     fill()
     return true
@@ -835,6 +842,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     rememberAnchor()
     const delta = inserted - removed
     const changeEnd = at + removed
+    // a landing on its way goes to its row, whatever number it has now (one taken out: where it was)
+    if (landingRow && landingRow.index >= at) landingRow.index = landingRow.index >= changeEnd ? landingRow.index + delta : Math.min(landingRow.index, Math.max(at + inserted - 1, 0))
     const start = windowStart.value
     const end = windowEnd.value
     const viewport = options.viewport()
@@ -906,6 +915,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     holdAnchor,
     holdAnchorThroughScroll,
     isHeldScrollTop,
+    viewScrolled,
     landAt,
     cancelLanding,
     refreshRows,

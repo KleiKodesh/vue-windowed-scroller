@@ -243,6 +243,30 @@ try {
   }, '?named=1')
 
   // The end of the list in view, reached by the wheel: an edit there moves nothing above it, and the rows that go are far from the view
+  await test('rows come and go while a jump asks for its rows: it lands on its row', async (page) => {
+    const told = await page.evaluate(async () => {
+      const { rig } = window, viewport = document.querySelector('#viewport'), told = []
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const first = () => { const box = viewport.getBoundingClientRect(), row = [...viewport.querySelectorAll('.windowed-scroller-row')].find((one) => one.getBoundingClientRect().bottom > box.top + 1); return rig.names[Number(row.dataset.index)] }
+      for (const [at, removed, inserted] of [[100, 0, 40], [100, 30, 1], [100, 0, 400]]) {
+        rig.scrollToIndex(0)
+        await wait(100)
+        const name = rig.names[5000]
+        rig.mode = 'slow'
+        const landed = rig.scrollToIndex(5000)
+        await wait(20)
+        rig.splice(at, removed, inserted)
+        await wait(40)
+        rig.mode = 'ok'
+        rig.release()
+        const isLanded = await landed
+        await wait(150)
+        if (!isLanded || first() !== name) told.push(`${removed} rows became ${inserted}: row ${name} asked, row ${first()} at the top (landed ${isLanded})`)
+      }
+      return told
+    })
+    return { pass: told.length === 0, detail: told.length === 0 ? '40 in, 30 out, 400 in' : told.join('; ') }
+  }, '?named=1')
   await test('an edit in view, in the middle of the list and at its end: the first row in view stays', async (page) => {
     const told = []
     for (const at of [5000, 9999]) {
@@ -267,10 +291,27 @@ try {
           if (now.name !== before.name || Math.abs(now.top - before.top) > 1) told.push(`${at} ${name}: row ${before.name} at ${before.top} became row ${now.name} at ${now.top}`)
           if (near > removed) told.push(`${at} ${name}: ${near} rows less than a screen above or in view went`)
         }
+        // a new row drawn first and tall only later (its text read from the file), below the reader and at the end: nothing above it moves
+        // (nothing at first: the view still counts as at the end when the row comes)
+        if (at === 9999) { viewport.scrollTop = viewport.scrollHeight; await new Promise((resolve) => setTimeout(resolve, 200)) }
+        const before = first()
+        rig.splice(before.index + 5, 0, 1)
+        await Promise.resolve()
+        await new Promise((resolve) => queueMicrotask(resolve))
+        const grown = rows().find((row) => Number(row.dataset.index) === before.index + 5)
+        grown.firstElementChild.style.height = '0px'
+        if (at === 9999 && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight - 1) told.push('not at the end as the row comes: the test proves nothing')
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        for (const px of [40, 90]) {
+          grown.firstElementChild.style.height = `${px}px`
+          await new Promise((resolve) => setTimeout(resolve, 60))
+          const now = first()
+          if (now.name !== before.name || Math.abs(now.top - before.top) > 1) told.push(`${at} a new row grown to ${px}: row ${before.name} at ${before.top} became row ${now.name} at ${now.top}`)
+        }
         return told
       }, at))
     }
-    return { pass: told.length === 0, detail: told.length === 0 ? 'Enter twice and a paste of 40, at both' : told.slice(0, 3).join('; ') }
+    return { pass: told.length === 0, detail: told.length === 0 ? 'Enter twice, a paste of 40 and a new row that grows, at both' : told.slice(0, 3).join('; ') }
   }, '?named=1')
 
   // A scroll, or a jump, in the same tick as a change above: both stand

@@ -293,6 +293,7 @@ const {
   holdAnchor,
   holdAnchorThroughScroll,
   isHeldScrollTop,
+  viewScrolled,
   landAt,
   cancelLanding,
   refreshRows,
@@ -470,6 +471,7 @@ function barTargetAt(clientY: number): WindowedScrollerBarTarget | null {
 function onViewportScroll() {
   // Read before the hold below can move it: was this scroll our own hold's?
   const isOwnHold = isHeldScrollTop()
+  if (!isOwnHold) viewScrolled()
   holdAnchorThroughScroll()
   rememberAnchor()
   bar.syncFromViewport()
