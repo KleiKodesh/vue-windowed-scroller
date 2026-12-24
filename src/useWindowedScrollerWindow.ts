@@ -210,6 +210,12 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   let isPinnedToEnd = false
   /** The anchor stands in for a removed row until the patch. */
   let isAnchorAtRemoved = false
+  /**
+   * Rows came or went by replaceRows, not patched yet: at the list's end too the reader's row is what is held. The end is held for rows
+   * that stream in after it. VS Code: an edit leaves the scroll position as it is, at the text's end too (viewModelImpl.ts
+   * onDidChangeContentOrInjectedText puts the first visible line back only in an editor that is not the one typed in).
+   */
+  let isRowsReplaced = false
 
   function isViewportAtListEnd(viewport: HTMLElement) {
     // A list at the very top is never "at its end": while its rows still fit the viewport (a search streaming in its first
@@ -249,7 +255,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   function rememberAnchor() {
     const viewport = options.viewport()
     if (!viewport) return
-    isPinnedToEnd = isViewportAtListEnd(viewport)
+    isPinnedToEnd = !isRowsReplaced && isViewportAtListEnd(viewport)
     const scroll = axis.scroll(viewport)
     const index = findRowIndexAt(scroll, false)
     const row = index != null ? options.rowElement(index) : null
@@ -348,6 +354,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    */
   function holdAnchor() {
     isAnchorAtRemoved = false
+    isRowsReplaced = false
     const viewport = options.viewport()
     if (!viewport) return
     if (isPinnedToEnd && windowEnd.value >= options.count()) {
@@ -824,6 +831,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    */
   function replaceRows(at: number, removed: number, inserted: number) {
     // where the reader is now: they may have scrolled since the last look
+    isRowsReplaced = true
     rememberAnchor()
     const delta = inserted - removed
     const changeEnd = at + removed

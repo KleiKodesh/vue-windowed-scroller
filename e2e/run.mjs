@@ -242,6 +242,37 @@ try {
     })
   }, '?named=1')
 
+  // The end of the list in view, reached by the wheel: an edit there moves nothing above it, and the rows that go are far from the view
+  await test('an edit in view, in the middle of the list and at its end: the first row in view stays', async (page) => {
+    const told = []
+    for (const at of [5000, 9999]) {
+      await page.evaluate((row) => window.rig.scrollToIndex(row), at - 60)
+      await page.waitForTimeout(100)
+      const box = await page.locator('#viewport').boundingBox()
+      await page.mouse.move(box.x + 50, box.y + 50)
+      for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, 400); await page.waitForTimeout(40) }
+      await page.waitForTimeout(200)
+      told.push(...await page.evaluate(async (at) => {
+        const { rig } = window, viewport = document.querySelector('#viewport'), told = []
+        const rows = () => [...viewport.querySelectorAll('.windowed-scroller-row')]
+        const first = () => { const box = viewport.getBoundingClientRect(), row = rows().find((one) => one.getBoundingClientRect().bottom > box.top + 1); return { name: rig.names[Number(row.dataset.index)], top: row.getBoundingClientRect().top - box.top, index: Number(row.dataset.index) } }
+        const isAtEnd = viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1
+        if (at === 9999 && !isAtEnd) told.push('not at the end: the test proves nothing')
+        for (const [name, removed, inserted] of [['Enter', 1, 2], ['Enter again', 0, 1], ['paste', 0, 40]]) {
+          const before = first(), tops = new Map(rows().map((row) => [row, row.getBoundingClientRect().bottom - viewport.getBoundingClientRect().top]))
+          rig.splice(before.index + 5, removed, inserted)
+          await new Promise((resolve) => setTimeout(resolve, 60))
+          const now = first(), kept = new Set(rows())
+          const near = [...tops].filter(([row, bottom]) => !kept.has(row) && bottom > -viewport.clientHeight && bottom < viewport.clientHeight).length
+          if (now.name !== before.name || Math.abs(now.top - before.top) > 1) told.push(`${at} ${name}: row ${before.name} at ${before.top} became row ${now.name} at ${now.top}`)
+          if (near > removed) told.push(`${at} ${name}: ${near} rows less than a screen above or in view went`)
+        }
+        return told
+      }, at))
+    }
+    return { pass: told.length === 0, detail: told.length === 0 ? 'Enter twice and a paste of 40, at both' : told.slice(0, 3).join('; ') }
+  }, '?named=1')
+
   // A scroll, or a jump, in the same tick as a change above: both stand
   await test('a scroll and a change above the reader in one tick, in either order: the scroll stays', async (page) => page.evaluate(async () => {
     const { rig } = window, viewport = document.querySelector('#viewport')
