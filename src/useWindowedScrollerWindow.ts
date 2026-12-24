@@ -161,8 +161,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     return options.blockRange ? options.blockRange(index)[1] : index + 1
   }
 
-  /** The count shrank (a book change): drop rows that no longer exist. */
-  /** The window kept within the list; one wholly past its end goes back onto the last rows (never empty while there are rows). */
+  /** The count shrank: the window kept within the list; one wholly past its end goes back onto the last rows (never empty while there are rows). */
   function clampToCount() {
     const count = options.count()
     if (count > 0 && windowStart.value >= count && windowEnd.value > windowStart.value) {
