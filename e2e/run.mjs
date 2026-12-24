@@ -220,6 +220,26 @@ try {
     })
   }, '?named=1')
 
+  // a paste in a paged view: many pages come in one change right after the reader's
+  for (const back of [40, 250, 4000]) await test(`pages: ${back} rows inserted right after the reader's: only the rows in reach are mounted`, async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 10)
+    const told = await page.evaluate(async (back) => {
+      const { rig } = window, viewport = document.querySelector('#viewport'), rows = () => [...viewport.querySelectorAll('.windowed-scroller-row')]
+      const box = viewport.getBoundingClientRect()
+      const reader = rows().find((row) => row.getBoundingClientRect().bottom > box.top + 1), top = reader.getBoundingClientRect().top
+      const at = Number(reader.dataset.index) + 1, before = rows().length
+      rig.splice(at, 0, back)
+      let most = 0
+      for (let i = 0; i < 20; i++) { await new Promise((resolve) => i < 3 ? setTimeout(resolve) : requestAnimationFrame(resolve)); most = Math.max(most, rows().length) }
+      const covered = Math.max(...rows().map((row) => row.getBoundingClientRect().bottom)) - box.bottom
+      return { before, most, at, isKept: reader.isConnected, moved: Math.abs(reader.getBoundingClientRect().top - top), covered }
+    }, back)
+    await wheel(page, 450, 350, 12)
+    const after = await state(page)
+    return { pass: told.most <= 10 && told.isKept && told.moved <= 1 && told.covered >= 0 && after.last > told.at + 3, detail: `${JSON.stringify(told)}; after scrolling the last row is ${after.last}` }
+  }, '?named=1&tall=1')
+
   await test('two changes before one patch, the second of 400 rows above the reader: the reader keeps their row', async (page) => {
     await page.evaluate(() => window.rig.scrollToIndex(5000))
     await frames(page, 10)

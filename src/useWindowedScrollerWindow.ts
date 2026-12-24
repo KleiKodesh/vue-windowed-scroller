@@ -694,6 +694,17 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     return null
   }
 
+  /** The mounted rows' average size (px along the axis); at least 1. */
+  function averageMountedRowPx(viewport: HTMLElement): number {
+    const mounted = Math.max(1, windowEnd.value - windowStart.value)
+    return Math.max(1, (axis.scrollSize(viewport) - placeholdersPx()) / mounted)
+  }
+
+  /** How many rows from the reader's on cover the viewport and the edge after it, at the mounted average (at most MAX_EXTEND_ROWS). */
+  function rowsInReach(viewport: HTMLElement): number {
+    return Math.min(MAX_EXTEND_ROWS, Math.ceil((axis.client(viewport) + edgePx(viewport)) / averageMountedRowPx(viewport)) + 1)
+  }
+
   /**
    * The rows covering the extension edge (at most EXTEND_ROWS) plus whatever covers `shortfallPx` of edge already lost
    * and the next LOOKAHEAD_MS of scrolling, at the mounted average.
@@ -701,7 +712,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   function rowsToExtend(viewport: HTMLElement, shortfallPx: number): number {
     const mounted = windowEnd.value - windowStart.value
     if (mounted <= 0) return EXTEND_ROWS
-    const averageRowPx = Math.max(1, (axis.scrollSize(viewport) - placeholdersPx()) / mounted)
+    const averageRowPx = averageMountedRowPx(viewport)
     const wantedPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
     const edgeRows = Math.min(EXTEND_ROWS, Math.ceil(edgePx(viewport) / averageRowPx))
     return Math.min(MAX_EXTEND_ROWS, edgeRows + Math.ceil(wantedPx / averageRowPx))
@@ -830,9 +841,10 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * as for any other patch.
    *
    * A change overlapping the window keeps every mounted row that is left, and the new rows
-   * between them. Past MAX_EXTEND_ROWS new rows it keeps the side the reader is on: below the
+   * between them. Past what the viewport and its edge take (rowsInReach) it keeps the side the reader is on: below the
    * change, the window restarts after it (fill re-grows the rows above); otherwise the window
-   * keeps its top and mounts that many of the new rows. A reader whose
+   * keeps its top and mounts the new rows in the reader's reach only. VS Code: viewLayer.ts
+   * RenderedLinesCollection.onLinesInserted keeps no line past the last rendered one, however many came. A reader whose
    * top row was itself removed is held on the row before the change; so is a window whose rows were
    * all removed with no row after them (the end of the list deleted).
    */
@@ -849,12 +861,13 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewport = options.viewport()
     // a change before this one not patched yet: its new rows have no element to look at - the anchor moved with its row then
     const readerIndex = viewport && end > start ? findRowIndexAt(axis.scroll(viewport), false) ?? anchor?.index ?? null : null
+    const reach = viewport && end > start ? rowsInReach(viewport) : MAX_EXTEND_ROWS
     if (end <= at) {
       // Wholly below the window: nothing mounted moves.
     } else if (start >= changeEnd) {
       windowStart.value = start + delta
       windowEnd.value = end + delta
-    } else if (readerIndex != null && readerIndex >= changeEnd && inserted > MAX_EXTEND_ROWS) {
+    } else if (readerIndex != null && readerIndex >= changeEnd && inserted > reach) {
       windowStart.value = changeEnd + delta
       windowEnd.value = end + delta
     } else if (at > 0 && inserted === 0 && start >= at && changeEnd >= options.count()) {
@@ -862,9 +875,10 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       windowEnd.value = at
     } else {
       windowStart.value = Math.min(start, at)
-      // Few new rows: keep the mounted rows after them too. Many: mount a screenful's
-      // worth and let fill grow the rest as the reader goes.
-      const newEnd = inserted > MAX_EXTEND_ROWS ? at + MAX_EXTEND_ROWS : Math.max(at + inserted, end + delta)
+      // Few new rows: keep the mounted rows after them too. Many (thousands of pages come back at once when an edit's
+      // pages meet the old ones): those in the reader's reach, and fill grows the rest as the reader goes.
+      const reader = readerIndex == null ? at : readerIndex >= changeEnd ? readerIndex + delta : Math.min(readerIndex, at)
+      const newEnd = at + inserted > reader + reach ? Math.max(reader + reach, at) : Math.max(at + inserted, end + delta)
       windowEnd.value = Math.max(windowStart.value + 1, newEnd)
     }
     // The count prop may not have caught up yet: clampToCount runs when it does.
