@@ -32,7 +32,9 @@ const axis = query.get('axis') === 'horizontal' ? 'horizontal' : 'vertical'
 const dir = query.get('dir') ?? 'ltr'
 // ?tall=1: rows of page height, their exact sizes given (rowSizes)
 const isTall = query.get('tall') === '1'
-const extent = (index: number) => isTall ? 900 + (index % 3) * 100 : 24 + (index % 5) * 8
+// ?lines=1: paragraphs of 1 to 90 lines, no size told
+const isLines = query.get('lines') === '1'
+const extent = (index: number) => isTall ? 900 + (index % 3) * 100 : isLines ? 20 * (1 + (index * 37) % 90) : 24 + (index % 5) * 8
 const rowSizes = isTall ? Float64Array.from({ length: count.value }, (_, index) => extent(index)) : undefined
 
 createApp({

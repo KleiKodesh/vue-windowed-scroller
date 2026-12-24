@@ -61,7 +61,7 @@ async function test(name, body, query = '', on = browser) {
   page.on('pageerror', (error) => errors.push(error.message))
   try {
     await page.goto(url + query)
-    await page.waitForFunction(() => document.querySelectorAll('.windowed-scroller-row').length > (location.search.includes('tall=1') ? 1 : 5), null, { timeout: 30000 })
+    await page.waitForFunction(() => document.querySelectorAll('.windowed-scroller-row').length > (/tall=1|lines=1/.test(location.search) ? 1 : 5), null, { timeout: 30000 })
     const { pass, detail } = await body(page)
     const ok = pass && errors.length === 0
     if (!ok) failed++
@@ -285,6 +285,29 @@ try {
     }
     return { pass: told.every((one) => Math.abs(one.moved - by) <= 1), detail: told.map((one) => `row ${one.from}: ${one.moved}`).join(', ') }
   }, '', smoothBrowser)
+
+  // The same among paragraphs of up to 90 lines: a few of them are more than is kept above the reader, so rows go again and again on the way
+  for (const by of [243, 700, 1500, -700]) await test(`a smooth scroll of ${by} px arrives among paragraphs of up to 90 lines`, async (page) => {
+    const told = []
+    for (const index of [5000, 5007, 5013, 7000, 7011, 3000, 3004, 3019]) {
+      await page.evaluate((index) => window.rig.scrollToIndex(index), index)
+      await frames(page, 60)
+      const moved = await page.evaluate(async (by) => {
+        // a row that stays: the one shown where the scroll ends
+        const box = document.querySelector('#viewport').getBoundingClientRect(), at = box.top + box.height / 2 + by
+        const row = [...document.querySelectorAll('.windowed-scroller-row')].find((row) => { const one = row.getBoundingClientRect(); return one.top <= at && one.bottom > at })
+        if (!row) return null
+        const top = row.getBoundingClientRect().top
+        const ended = new Promise((resolve) => { document.querySelector('#viewport').addEventListener('scrollend', resolve, { once: true }); setTimeout(resolve, 10_000) })
+        document.querySelector('#viewport').scrollBy({ top: by, behavior: 'smooth' })
+        await ended
+        return row.isConnected ? Math.round(top - row.getBoundingClientRect().top) : NaN
+      }, by)
+      await frames(page, 30)
+      told.push({ from: index, moved, mounted: (({ first, last }) => last - first + 1)(await state(page)) })
+    }
+    return { pass: told.every((one) => one.moved !== null && Math.abs(one.moved - by) <= 1 && one.mounted < 40), detail: told.map((one) => `row ${one.from}: ${one.moved} (${one.mounted} mounted)`).join(', ') }
+  }, '?lines=1', smoothBrowser)
 
   // Heights change with no patch of the component, as a line height or a font does; the content shorter than the reader's place: the browser
   // cuts scrollTop to its end, and that scroll event comes before the resize observer

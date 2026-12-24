@@ -56,6 +56,12 @@ const LOOKAHEAD_MS = 600
  * resize, a zoom) has to lay out again, so this stays as small as that allows.
  */
 const TRIM_KEEP_EDGES = 1.5
+/**
+ * Rows above the viewport kept while the view is moving, in the same edges: letting rows go above holds the reader's row by writing
+ * the scroll position, and that write ends the browser's smooth scroll. Enough for a scroll of several screens; a longer way keeps
+ * the mounted rows bounded instead.
+ */
+const MOVING_KEEP_EDGES = 10
 /** A row held within this distance of where it was has not moved (the rectangles' own rounding, 1/64 px, stays below it). */
 const HOLD_EPSILON_PX = 0.05
 
@@ -78,6 +84,8 @@ export interface WindowedScrollerWindowOptions {
   axis?: ScrollAxis
   /** A row's exact size along the axis when the list knows it (the scroller's rowSizes), else null. */
   rowSize?: (index: number) => number | null
+  /** The view is moving: a scroll was seen and its end (scrollend) not yet. Never when omitted. */
+  isMoving?: () => boolean
 }
 
 export interface WindowedScrollerLandingOptions {
@@ -721,10 +729,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       if (belowViewport > keepPx(viewport)) trimBottom(viewport)
       if (windowStart.value > 0 && scroll < edge) void extend('top', rowsToExtend(viewport, edge - scroll))
       // and above: the rows past the near side's keep go too, once a whole extension edge of them has gathered (the window's
-      // anchor holds the reader still, as for extend). Not row by row as the reader goes down: each hold writes scrollTop, and
-      // a write ends a smooth scroll under way - a reveal of 243 px stopped after 44 (e2e: a smooth scroll arrives)
+      // anchor holds the reader still, as for extend). While the view moves they wait (trimTop, trimAtRest)
       else if (scroll > keepPx(viewport) + edge) trimTop(viewport)
     }
+  }
+
+  /** The view came to rest: the rows far above it that waited go (trimTop). */
+  function trimAtRest() {
+    const viewport = options.viewport()
+    if (viewport && !isWindowChangePending() && axis.scroll(viewport) > keepPx(viewport) + edgePx(viewport)) trimTop(viewport)
   }
 
   let lastFillAt = 0
@@ -869,8 +882,14 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     return edgePx(viewport) * TRIM_KEEP_EDGES
   }
 
-  /** Whole blocks only: a block goes once its last row is above the limit. */
+  /**
+   * Whole blocks only: a block goes once its last row is above the limit. While the view moves, only what is past MOVING_KEEP_EDGES:
+   * the hold of the reader's row writes the scroll position, and that ends the browser's smooth scroll. VS Code moves a running
+   * scroll's end instead (scrollable.ts setScrollDimensions -> SmoothScrollingOperation.acceptScrollDimensions); the browser gives
+   * no way to ask for its scroll's end.
+   */
   function trimTop(viewport: HTMLElement) {
+    if (options.isMoving?.() && axis.scroll(viewport) <= edgePx(viewport) * MOVING_KEEP_EDGES) return
     const limit = axis.scroll(viewport) - keepPx(viewport)
     let start = windowStart.value
     while (true) {
@@ -977,6 +996,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     rememberAnchor,
     holdAnchor,
     holdAnchorThroughCut,
+    trimAtRest,
     holdAnchorThroughScroll,
     takeOwnScroll,
     whenExtended,

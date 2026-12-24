@@ -263,6 +263,9 @@ function rowKind(index: number): WindowedScrollerRowKind {
   return props.rowKind?.(index) ?? 'inline'
 }
 
+/** The view is moving: a scroll was seen and its scrollend not yet. */
+let isMoving = false
+
 const {
   windowStart,
   windowEnd,
@@ -283,6 +286,7 @@ const {
   refreshRows,
   snapToBlocks,
   fill,
+  trimAtRest,
 } = useWindowedScrollerWindow({
   count: () => props.count,
   viewport: () => viewportElement.value,
@@ -291,6 +295,7 @@ const {
   blockRange: (index) => flowPlan.value.blockRange(index),
   axis: scrollAxis,
   rowSize: (index) => (props.rowSizes && props.rowSizes.length === props.count ? props.rowSizes[index] ?? null : null),
+  isMoving: () => isMoving,
 })
 
 const renderedRange = computed(() => ({ start: windowStart.value, end: windowEnd.value }))
@@ -440,6 +445,7 @@ function barTargetAt(clientY: number): WindowedScrollerBarTarget | null {
 // corrects any such shift against the last anchor; on a plain reader scroll the
 // anchor row has not moved within the content and the hold is a no-op.
 function onViewportScroll() {
+  isMoving = true
   // The browser cut the position, the content being too short for it: the reader did not move. Their place is held, and what is
   // below it filled, which gives the room back.
   if (holdAnchorThroughCut()) {
@@ -490,6 +496,8 @@ function currentMoveSource(): WindowedScrollerMoveSource {
   return landingScrollEndOwed ?? 'reader'
 }
 function onViewportScrollEnd() {
+  isMoving = false
+  trimAtRest()
   if (landingsInFlight > 0 || isBarPressed) return
   const source = landingScrollEndOwed ?? (hasMovedSinceMoveEnd ? 'reader' : null)
   landingScrollEndOwed = null
