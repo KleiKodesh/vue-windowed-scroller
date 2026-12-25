@@ -355,6 +355,31 @@ try {
     return { pass: told.length === 0, detail: told.length === 0 ? '120 of 120' : `${told.length} of 120 undone: ${told.slice(0, 3).join('; ')}` }
   }), '?named=1')
 
+  // (the scroll's own event comes a frame later: the row's new height is seen before it)
+  await test('a caret brought into view in the frame a row outside it grows: the view stays where it was brought', async (page) => page.evaluate(async () => {
+    const { rig } = window, viewport = document.querySelector('#viewport')
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), told = []
+    const shown = () => { const box = viewport.getBoundingClientRect(); return [...viewport.querySelectorAll('.windowed-scroller-row')].find((one) => one.getBoundingClientRect().bottom > box.top + 1) }
+    for (let i = 0; i < 40; i++) {
+      await rig.scrollToIndex(300 + i * 50)
+      await wait(40)
+      const top = shown(), by = (i % 2 ? -1 : 1) * (300 + i * 5), taller = by > 0 ? top.previousElementSibling : top.nextElementSibling
+      let row, was
+      await new Promise((resolve) => requestAnimationFrame(() => {
+        viewport.scrollTop += by
+        row = shown()
+        was = row.getBoundingClientRect().top
+        taller.firstElementChild.style.height = '90px'
+        resolve()
+      }))
+      await wait(60)
+      const now = row.isConnected ? row.getBoundingClientRect().top : NaN
+      if (!(Math.abs(now - was) <= 1)) told.push(`by ${by}: moved ${Math.round(now - was)} px`)
+      taller.firstElementChild?.style.removeProperty('height')
+    }
+    return { pass: told.length === 0, detail: told.length === 0 ? '40 of 40' : `${told.length} of 40 put back: ${told.slice(0, 3).join('; ')}` }
+  }))
+
   await test('a change and a jump in one tick: the jump lands on its row', async (page) => page.evaluate(async () => {
     const { rig } = window, viewport = document.querySelector('#viewport')
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))

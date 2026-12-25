@@ -410,6 +410,22 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (delta !== 0) setOwnScroll(viewport, axis.scroll(viewport) + delta)
   }
 
+  /**
+   * The layout changed, and not by the scroller's own patch: the reader's row is held - from where the view is NOW. A scroll asked for
+   * by the page (a caret brought into view) tells its event a frame later; a page that came in before that would else be held against
+   * the place the view has just left, and put it back there. VS Code tells a scroll at once (scrollable.ts Scrollable._setState).
+   * A view at the end of content that no longer reaches its place was not scrolled: the browser keeps it inside what is there.
+   */
+  function holdAnchorThroughLayout() {
+    const viewport = options.viewport()
+    if (!viewport || !anchor) return
+    const scroll = axis.scroll(viewport)
+    const end = axis.scrollSize(viewport) - axis.client(viewport), isCutShort = end < anchor.scrollTop - 1 && scroll >= end - 1
+    if (scroll === anchor.scrollTop || isCutShort) { holdAnchor(); return }
+    holdAnchorThroughScroll()
+    rememberAnchor()
+  }
+
   /** The view was scrolled, by the reader or a landing: where it is now says again whether the end is what is read. */
   function viewScrolled(): void { isRowsReplaced = false }
 
@@ -955,6 +971,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     rememberAnchor,
     holdAnchor,
     holdAnchorThroughScroll,
+    holdAnchorThroughLayout,
     isHeldScrollTop,
     viewScrolled,
     landAt,

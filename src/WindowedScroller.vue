@@ -294,6 +294,7 @@ const {
   rememberAnchor,
   holdAnchor,
   holdAnchorThroughScroll,
+  holdAnchorThroughLayout,
   isHeldScrollTop,
   viewScrolled,
   landAt,
@@ -581,7 +582,7 @@ function isLanding(): boolean {
 // Layout changes that are not this component's own patch: a width change re-wrapping
 // every row, a font arriving. Held against the last remembered anchor.
 useElementResizeObserver(contentElement, () => {
-  holdAnchor()
+  holdAnchorThroughLayout()
   fill()
   bar.syncFromViewport()
   syncCrossBar()
