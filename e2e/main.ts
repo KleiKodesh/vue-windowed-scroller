@@ -1,6 +1,6 @@
 // The e2e page: the real component over a row source the test drives by hand.
 import { createApp, h, ref } from 'vue'
-import { WindowedScroller, type WindowedScrollerApi } from '../src/index'
+import { WindowedScroller, WindowedScrollerRowSizes, type WindowedScrollerApi } from '../src/index'
 
 type Mode = 'ok' | 'fail' | 'hang' | 'slow'
 const count = ref(10_000)
@@ -48,7 +48,7 @@ const isFlow = query.get('flow') === '1'
 if (isNamed) { rig.names = Array.from({ length: count.value }, (_, index) => index); rig.nextName = count.value }
 const nameOf = (index: number) => isNamed ? rig.names[index]! : index
 const extent = (index: number) => isTall ? 900 + (index % 3) * 100 : 24 + (index % 5) * 8
-const rowSizes = isTall ? Float64Array.from({ length: count.value }, (_, index) => extent(index)) : undefined
+const rowSizes = isTall ? WindowedScrollerRowSizes.of(Float64Array.from({ length: count.value }, (_, index) => extent(index))) : undefined
 
 createApp({
   render: () =>

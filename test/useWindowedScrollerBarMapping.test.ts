@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ref } from 'vue'
 import { useWindowedScrollerBarMapping } from '../src/useWindowedScrollerBarMapping'
+import { WindowedScrollerRowSizes } from '../src/windowedScrollerRowSizes'
 
 /** A list of `count` rows, `rowHeight` tall, with the window [start, end) mounted. */
 function makeList(count: number, rowHeight: number, start: number, end: number) {
@@ -84,8 +85,8 @@ describe('useWindowedScrollerBarMapping.syncFromViewport', () => {
 describe('useWindowedScrollerBarMapping rowSizes', () => {
   /** Rows of known, unequal sizes (a page every 1000 px, a spread of two every tenth row) with [start, end) mounted. */
   function makeSizedList(count: number, start: number, end: number) {
-    let sizes: Float64Array = Float64Array.from({ length: count }, (_, index) => (index % 10 === 0 ? 2000 : 1000))
-    const offsetOf = (index: number) => { let top = 0; for (let k = start; k < index; k++) top += sizes[k]!; return top }
+    let sizes = WindowedScrollerRowSizes.of(Float64Array.from({ length: count }, (_, index) => (index % 10 === 0 ? 2000 : 1000)))
+    const offsetOf = (index: number) => { let top = 0; for (let k = start; k < index; k++) top += sizes.sizeAt(k); return top }
     const viewport = { scrollTop: 0, scrollHeight: offsetOf(end), clientHeight: 800, clientWidth: 600 }
     const windowStart = ref(start)
     const windowEnd = ref(end)
@@ -104,7 +105,7 @@ describe('useWindowedScrollerBarMapping rowSizes', () => {
       rowWeights: () => null,
       rowSizes: () => sizes,
     })
-    return { viewport, mapping, setSizes: (next: Float64Array) => { sizes = next } }
+    return { viewport, mapping, setSizes: (next: WindowedScrollerRowSizes) => { sizes = next } }
   }
 
   it('sums the exact sizes: the total and the rows outside the window are where they really are', () => {
@@ -121,9 +122,25 @@ describe('useWindowedScrollerBarMapping rowSizes', () => {
   it('takes new sizes (a zoom) without the window moving', () => {
     const { viewport, mapping, setSizes } = makeSizedList(100, 40, 50)
     mapping.syncFromViewport()
-    setSizes(new Float64Array(100).fill(500))
+    setSizes(WindowedScrollerRowSizes.of(new Float64Array(100).fill(500)))
     viewport.scrollTop = 1
     mapping.syncFromViewport()
     expect(mapping.position.value).toBe(40 * 500 + 1)
+  })
+  it('takes a change of a few rows, above the window and below it', () => {
+    const { mapping, setSizes } = makeSizedList(100, 40, 50)
+    mapping.syncFromViewport()
+    let sizes = WindowedScrollerRowSizes.of(new Float64Array(100).fill(1000))
+    setSizes(sizes)
+    mapping.syncFromViewport()
+    expect(mapping.position.value).toBe(40_000)
+    setSizes((sizes = sizes.replaced(3, 1, [3000])))
+    mapping.syncFromViewport()
+    expect(mapping.position.value).toBe(42_000)
+    setSizes(sizes.replaced(90, 1, [3000]))
+    mapping.syncFromViewport()
+    expect(mapping.position.value).toBe(42_000)
+    // the ten rows shown are 11,000 px (the list's sizes when it was made)
+    expect(mapping.totalHeight.value).toBe(42_000 + 11_000 + 52_000)
   })
 })

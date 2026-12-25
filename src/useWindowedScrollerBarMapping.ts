@@ -28,7 +28,7 @@
  *   have not arrived, when the list has none, or until enough rows are measured.
  *
  * Neither when the list knows its rows' sizes outright (`rowSizes`: pages, fixed-size
- * cards): the bar then sums those, and its positions are exact.
+ * cards): the bar then goes by their sums, and its positions are exact.
  *
  * The same position space carries the scroller's landmarks (section starts, as row
  * indexes) to the bar, which gives each a minimum span of track.
@@ -36,6 +36,7 @@
 import { ref, type Ref } from 'vue'
 import type { WindowedScrollerFlowPlan } from './windowedScrollerFlowPlan'
 import { createScrollAxis, type ScrollAxis } from './windowedScrollerAxis'
+import { WindowedScrollerRowSizes } from './windowedScrollerRowSizes'
 
 export interface WindowedScrollerBarMappingOptions {
   count: () => number
@@ -61,9 +62,9 @@ export interface WindowedScrollerBarMappingOptions {
   flowPlan?: () => WindowedScrollerFlowPlan
   /**
    * Each row's exact size along the axis (px), `count` long, when the list knows them (pages, fixed-size
-   * cards): the bar sums these instead of estimating. Ignored when not `count` long.
+   * cards): the bar goes by their sums instead of estimating. Ignored when not `count` long.
    */
-  rowSizes?: () => ArrayLike<number> | null | undefined
+  rowSizes?: () => WindowedScrollerRowSizes | null | undefined
   /** The axis the rows are listed along. Vertical when omitted. */
   axis?: ScrollAxis
 }
@@ -117,8 +118,9 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
   let calibration: WeightCalibration | null = null
   /** The calibration the prefix sums were built with. */
   let appliedCalibration: WeightCalibration | null = null
-  /** `prefixSums[i]` = estimated height of rows [0, i); `count + 1` long. */
-  let prefixSums: Float64Array | null = null
+  /** The rows' extents, summed: exact (rowSizes), or estimated from the weights. */
+  let prefixSums: WindowedScrollerRowSizes | null = null
+  /** The weights the sums were estimated from; null when they are the list's exact sizes. */
   let prefixSumsWeights: ArrayLike<number> | null = null
   /** The block plan the sums were built with: a new one changes which rows flow. */
   let prefixSumsPlan: WindowedScrollerFlowPlan | null = null
@@ -290,38 +292,24 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
 
   function rebuildPrefixSums(weights: ArrayLike<number>, applied: WeightCalibration) {
     const count = weights.length
-    const sums = new Float64Array(count + 1)
+    const extents = new Float64Array(count)
     const plan = options.flowPlan?.()
-    let total = 0
-    for (let index = 0; index < count; index++) {
-      sums[index] = total
-      total += estimatedExtent(index, weights[index]!, applied, plan)
-    }
-    sums[count] = total
-    prefixSums = sums
+    for (let index = 0; index < count; index++) extents[index] = estimatedExtent(index, weights[index]!, applied, plan)
+    prefixSums = WindowedScrollerRowSizes.of(extents)
     prefixSumsWeights = weights
     appliedCalibration = applied
   }
 
   /** The rows' exact sizes, when the list gives them (`count` long). */
-  function usableSizes(): ArrayLike<number> | null {
+  function usableSizes(): WindowedScrollerRowSizes | null {
     const sizes = options.rowSizes?.()
     return sizes && sizes.length === options.count() ? sizes : null
   }
 
-  /** Exact sizes: the sums are theirs, rebuilt only when the list hands over new sizes. */
-  function applyExactSizes(sizes: ArrayLike<number>) {
-    if (prefixSums && prefixSumsWeights === sizes && !appliedCalibration) return
-    const count = sizes.length
-    const sums = new Float64Array(count + 1)
-    let total = 0
-    for (let index = 0; index < count; index++) {
-      sums[index] = total
-      total += sizes[index]!
-    }
-    sums[count] = total
-    prefixSums = sums
-    prefixSumsWeights = sizes
+  /** Exact sizes: the sums are theirs. */
+  function applyExactSizes(sizes: WindowedScrollerRowSizes) {
+    prefixSums = sizes
+    prefixSumsWeights = null
     prefixSumsPlan = null
     appliedCalibration = null
   }
@@ -362,18 +350,6 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
     }
   }
 
-  /** Largest row index whose estimated top is at or above `estimatedTop`. */
-  function rowAtEstimatedTop(sums: Float64Array, estimatedTop: number): number {
-    let low = 0
-    let high = options.count() - 1
-    while (low < high) {
-      const middle = (low + high + 1) >> 1
-      if (sums[middle]! <= estimatedTop) low = middle
-      else high = middle - 1
-    }
-    return low
-  }
-
   // ── Average estimate (fallback) ────────────────────────────────────────────────
 
   function updateAverageEstimate() {
@@ -393,12 +369,12 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
 
   /** Estimated height of the rows [0, index). */
   function estimatedHeightBefore(index: number): number {
-    return prefixSums ? prefixSums[index]! : index * estimatedRowHeight
+    return prefixSums ? prefixSums.before(index) : index * estimatedRowHeight
   }
 
   /** Estimated height of the rows [from, to). */
   function estimatedHeightBetween(from: number, to: number): number {
-    return prefixSums ? prefixSums[to]! - prefixSums[from]! : (to - from) * estimatedRowHeight
+    return prefixSums ? prefixSums.before(to) - prefixSums.before(from) : (to - from) * estimatedRowHeight
   }
 
   function pixelsAboveWindow() {
@@ -407,7 +383,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
 
   /** The row whose estimated top is at `estimatedTop`, above or below the window. */
   function indexAtEstimatedTop(estimatedTop: number): number {
-    return prefixSums ? rowAtEstimatedTop(prefixSums, estimatedTop) : Math.round(estimatedTop / estimatedRowHeight)
+    return prefixSums ? prefixSums.rowAt(estimatedTop) : Math.round(estimatedTop / estimatedRowHeight)
   }
 
   /**
@@ -429,7 +405,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
       const end = options.windowEnd.value
       const belowWindow = target - above - axis.scrollSize(viewport)
       index = prefixSums
-        ? rowAtEstimatedTop(prefixSums, prefixSums[end]! + belowWindow)
+        ? prefixSums.rowAt(prefixSums.before(end) + belowWindow)
         : end + Math.round(belowWindow / estimatedRowHeight)
     }
     return Math.max(0, Math.min(count - 1, index))
@@ -450,7 +426,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
   let syncedWindowEnd = -1
   let syncedScrollHeight = -1
   let syncedCount = -1
-  let syncedPrefixSums: Float64Array | null = null
+  let syncedPrefixSums: WindowedScrollerRowSizes | null = null
   let syncedTiers: readonly (readonly number[])[] | null = null
 
   /** The caller may hand over a fresh empty array each time; two empties are the same tiers. */
@@ -470,7 +446,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
 
   let landmarkEstimates: Float64Array[] = []
   let estimatesTiers: readonly (readonly number[])[] | null = null
-  let estimatesSums: Float64Array | null = null
+  let estimatesSums: WindowedScrollerRowSizes | null = null
   let estimatesCount = -1
   let estimatesRowHeight = -1
 
@@ -528,7 +504,7 @@ export function useWindowedScrollerBarMapping(options: WindowedScrollerBarMappin
     } else {
       // Exact sizes handed over anew (a zoom, rows added beyond the window) are taken at once.
       const sizes = usableSizes()
-      if (sizes && sizes !== prefixSumsWeights) applyExactSizes(sizes)
+      if (sizes && sizes !== prefixSums) applyExactSizes(sizes)
     }
     if (!estimatedRowHeight && !prefixSums) {
       // Nothing to estimate from yet (no rows mounted): try again on the next call.

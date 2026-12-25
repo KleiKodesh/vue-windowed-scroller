@@ -77,6 +77,7 @@ import WindowedScrollerBar from './WindowedScrollerBar.vue'
 import { useWindowedScrollerWindow } from './useWindowedScrollerWindow'
 import { useWindowedScrollerBarMapping } from './useWindowedScrollerBarMapping'
 import { buildFlowPlan, ROWS_PLAN } from './windowedScrollerFlowPlan'
+import type { WindowedScrollerRowSizes } from './windowedScrollerRowSizes'
 import type {
   WindowedScrollerBarTarget,
   WindowedScrollerMoveSource,
@@ -167,9 +168,10 @@ const props = withDefaults(
     axis?: WindowedScrollerAxis
     /**
      * Each row's exact size along the axis, in px, `count` long, when the list knows it (pages, fixed-size
-     * cards): the scrollbar sums these instead of estimating. Hand over a new array when a size changes.
+     * cards): the scrollbar goes by their sums instead of estimating. A whole list: `WindowedScrollerRowSizes.of(sizes)`;
+     * rows that came, went or changed size: the object `replaced` gives, which costs the rows changed.
      */
-    rowSizes?: ArrayLike<number>
+    rowSizes?: WindowedScrollerRowSizes
     /** The viewport comes to rest with a row's start at its start (scroll snapping, proximity). */
     snap?: boolean
     /**
@@ -306,7 +308,7 @@ const {
   ensureRows: (start, end) => props.ensureRows?.(start, end) ?? Promise.resolve(),
   blockRange: (index) => flowPlan.value.blockRange(index),
   axis: scrollAxis,
-  rowSize: (index) => (props.rowSizes && props.rowSizes.length === props.count ? props.rowSizes[index] ?? null : null),
+  rowSize: (index) => (props.rowSizes && props.rowSizes.length === props.count && index < props.count ? props.rowSizes.sizeAt(index) : null),
 })
 
 const renderedRange = computed(() => ({ start: windowStart.value, end: windowEnd.value }))

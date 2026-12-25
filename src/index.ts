@@ -13,4 +13,5 @@ export type {
   WindowedScrollerThumbRect,
   WindowedScrollerVisibleRow,
 } from './windowedScrollerTypes'
+export { WindowedScrollerRowSizes } from './windowedScrollerRowSizes'
 export type { WindowedScrollerAxis } from './windowedScrollerAxis'

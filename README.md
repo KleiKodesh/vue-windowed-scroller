@@ -84,7 +84,7 @@ go to the scrolling viewport element.
 | `thin` | `boolean` | A thin scrollbar. |
 | `endPaddingEm` | `number` | Space after the last row, in em. |
 | `axis` | `'vertical' \| 'horizontal'` | `horizontal` lists the rows side by side, in the viewport's writing direction (a right-to-left viewport starts at the right); the bar lies below, and a vertical wheel moves along the row while nothing scrolls across. Rows mode only. Read once. Default `vertical`. |
-| `rowSizes` | `ArrayLike<number>` | Each row's exact size along the axis in px, `count` long (pages, fixed-size cards): the scrollbar sums these instead of estimating, and a jump mounts only the rows that cover a few screens (tall rows: a few, not dozens). Hand over a new array when a size changes. |
+| `rowSizes` | `WindowedScrollerRowSizes` | Each row's exact size along the axis in px, `count` long (pages, fixed-size cards): the scrollbar goes by their sums instead of estimating, and a jump mounts only the rows that cover a few screens (tall rows: a few, not dozens). `WindowedScrollerRowSizes.of(sizes)` for a whole list; when rows come, go or change size, hand over `sizes.replaced(at, removed, added)`: it costs the rows changed, not the list. |
 | `snap` | `boolean` | The viewport comes to rest with a row's start at its start (CSS scroll snapping, proximity). |
 | `crossScrollbar` | `boolean` | Content wider than the viewport (taller, on a horizontal list) - a zoomed-in page - gets its own bar across while it overflows. |
 | `rowIndexAttribute` | `string \| null` | The attribute each row element carries its index in (default `data-index`), to find a row from a node inside it; `null` for none, when the rows' own content uses that attribute. |
