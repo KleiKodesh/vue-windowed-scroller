@@ -881,7 +881,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         isAnchorAtRemoved = anchor !== null
       }
     }
-    if (windowStart.value !== start || windowEnd.value !== end) void settleAfterPatch()
+    // wholly above: the same rows under other numbers, nothing to trim or to ask for (VS Code: onLinesInserted moves _rendLineNumberStart alone)
+    const isSameRows = start >= changeEnd
+    if (!isSameRows && (windowStart.value !== start || windowEnd.value !== end)) void settleAfterPatch()
   }
 
   /**

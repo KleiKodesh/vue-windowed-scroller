@@ -779,13 +779,16 @@ function replaceRows(at: number, removed: number, inserted: number) {
   const delta = inserted - removed
   const changeEnd = at + removed
   const moved: [number, number][] = []
+  let isMountedChanged = false
   for (const [index, id] of rowIds) {
     if (index < at) continue
+    isMountedChanged = true
     rowIds.delete(index)
     if (index >= changeEnd) moved.push([index + delta, id])
   }
   for (const [index, id] of moved) rowIds.set(index, id)
-  rowIdsVersion.value++
+  // a change past every mounted row draws nothing (VS Code: viewLayer.ts RenderedLinesCollection.onLinesInserted, "inserting below the viewport")
+  if (isMountedChanged) rowIdsVersion.value++
 }
 
 /**

@@ -242,7 +242,25 @@ try {
     })
   }, '?named=1')
 
-  // The end of the list in view, reached by the wheel: an edit there moves nothing above it, and the rows that go are far from the view
+  // Another view's edits far above (and below) the rows shown: the same rows, no row asked for, the reader's place kept
+  await test('rows come and go wholly above and below the window: its rows stay and none is asked for', async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 20)
+    return page.evaluate(async () => {
+      const { rig } = window, viewport = document.querySelector('#viewport'), rows = () => [...viewport.querySelectorAll('.windowed-scroller-row')]
+      const before = rows(), names = before.map((row) => row.textContent), asked = rig.requests
+      const reader = before.find((row) => row.getBoundingClientRect().bottom > viewport.getBoundingClientRect().top + 1), top = reader.getBoundingClientRect().top
+      for (let i = 0; i < 300; i++) {
+        rig.splice(i % 2 ? 9000 : 10, i % 3 === 2 ? 1 : 0, i % 3 === 2 ? 0 : 1)
+        if (i % 4) await new Promise((resolve) => setTimeout(resolve))
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const after = rows(), wrong = after.find((row, i) => row !== before[i] || row.textContent !== names[i] || `row ${rig.names[Number(row.dataset.index)]}` !== names[i].trim())
+      const moved = Math.abs(reader.getBoundingClientRect().top - top)
+      return { pass: after.length === before.length && !wrong && moved <= 1 && rig.requests === asked,
+        detail: `${before.length} rows -> ${after.length}, ${wrong ? `row at ${wrong.dataset.index} is another` : 'all the same'}, ${rig.requests - asked} asks, moved ${moved}px` }
+    })
+  }, '?named=1')
   await test('rows come and go while a jump asks for its rows: it lands on its row', async (page) => {
     const told = await page.evaluate(async () => {
       const { rig } = window, viewport = document.querySelector('#viewport'), told = []
@@ -267,6 +285,7 @@ try {
     })
     return { pass: told.length === 0, detail: told.length === 0 ? '40 in, 30 out, 400 in' : told.join('; ') }
   }, '?named=1')
+  // The end of the list in view, reached by the wheel: an edit there moves nothing above it, and the rows that go are far from the view
   await test('an edit in view, in the middle of the list and at its end: the first row in view stays', async (page) => {
     const told = []
     for (const at of [5000, 9999]) {
