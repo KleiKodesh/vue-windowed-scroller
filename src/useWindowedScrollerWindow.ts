@@ -820,6 +820,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
 
   // ── Rows inserted or removed mid-list ─────────────────────────────────────────
 
+  /** Rows added less rows removed by replaceRows since the last patch: the count prop has them after it. */
+  let rowsNotCounted = 0
+
   /**
    * The list changed shape in ONE place: the `removed` rows from `at` became `inserted`
    * new rows (a tree node expanded or collapsed). Call synchronously BEFORE the patch
@@ -837,11 +840,14 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * all removed with no row after them (the end of the list deleted).
    */
   function replaceRows(at: number, removed: number, inserted: number) {
+    // the count prop is that of the last patch: the changes since then are not in it
+    const count = options.count() + rowsNotCounted
     // where the reader is now: they may have scrolled since the last look
     isRowsReplaced = true
     rememberAnchor()
     const delta = inserted - removed
     const changeEnd = at + removed
+    rowsNotCounted += delta
     // a landing on its way goes to its row, whatever number it has now (one taken out: where it was)
     if (landingRow && landingRow.index >= at) landingRow.index = landingRow.index >= changeEnd ? landingRow.index + delta : Math.min(landingRow.index, Math.max(at + inserted - 1, 0))
     const start = windowStart.value
@@ -857,7 +863,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     } else if (readerIndex != null && readerIndex >= changeEnd && inserted > MAX_EXTEND_ROWS) {
       windowStart.value = changeEnd + delta
       windowEnd.value = end + delta
-    } else if (at > 0 && inserted === 0 && start >= at && changeEnd >= options.count()) {
+    } else if (at > 0 && inserted === 0 && start >= at && changeEnd >= count) {
       windowStart.value = blockStartOf(at - 1)
       windowEnd.value = at
     } else {
@@ -881,6 +887,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         isAnchorAtRemoved = anchor !== null
       }
     }
+    void nextTick().then(() => { rowsNotCounted = 0 })
     // wholly above: the same rows under other numbers, nothing to trim or to ask for (VS Code: onLinesInserted moves _rendLineNumberStart alone)
     const isSameRows = start >= changeEnd
     if (!isSameRows && (windowStart.value !== start || windowEnd.value !== end)) void settleAfterPatch()

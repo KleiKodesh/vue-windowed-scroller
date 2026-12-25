@@ -122,6 +122,16 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     expect([window.windowStart.value, window.windowEnd.value]).toEqual([100, 161])
   })
 
+  it('two changes before one patch: the end of the list is where the first one put it', async () => {
+    // the 2,000 rows (the count prop) are 2,010 once 10 came in above the window
+    const window = withViewport(1_960, 2_000, 1_960)
+    window.replaceRows(1_950, 0, 10)
+    expect([window.windowStart.value, window.windowEnd.value]).toEqual([1_970, 2_010])
+    // rows 2,000-2,009 are after the ones taken out: they stay, not the rows before
+    window.replaceRows(1_955, 45, 0)
+    expect([window.windowStart.value, window.windowEnd.value]).toEqual([1_955, 1_965])
+  })
+
   it('collapsing below the reader drops the removed rows from the window', () => {
     const window = withViewport(100, 160, 110)
     window.replaceRows(120, 20, 0)
