@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { nextTick, watch } from 'vue'
 import { useWindowedScrollerWindow } from '../src/useWindowedScrollerWindow'
 
 /**
@@ -251,6 +252,51 @@ describe('useWindowedScrollerWindow rows of known size, as tall as the screen (p
       for (const top of [2_100, 2_700, 3_300]) { await vi.advanceTimersByTimeAsync(20); await scrollTo(top) }
       expect(Math.max(...asked)).toBeGreaterThan(5)
     } finally { vi.useRealTimers() }
+  })
+
+  /** Pages scrolled by steps of `step` px every `every` ms, each read of rows taking 120 ms; the update hooks' hold after every patch. */
+  async function scrolled(step: number, every: number, isPushed = true) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    try {
+      const PAGE = 1_150, asked: number[] = []
+      let isScrolling = false
+      const topOf = (index: number): number => window.placeholderTopPx.value + (index - window.windowStart.value) * PAGE
+      const viewport = { scrollTop: step > 0 ? 2_400 : 1_500, clientHeight: 800, get scrollHeight(): number { return topOf(window.windowEnd.value) + window.placeholderBottomPx.value }, getBoundingClientRect: () => ({ top: 0 }) }
+      const window = useWindowedScrollerWindow({
+        count: () => 400, viewport: () => viewport as unknown as HTMLElement, rowSize: () => PAGE,
+        rowElement: (index) => index >= window.windowStart.value && index < window.windowEnd.value
+          ? ({ get offsetTop() { return topOf(index) }, offsetHeight: PAGE, contains: () => false, getBoundingClientRect: () => ({ top: topOf(index) - viewport.scrollTop, bottom: topOf(index + 1) - viewport.scrollTop }) } as unknown as HTMLElement) : null,
+        ensureRows: async (start, end) => { asked.push(end - start); await new Promise((resolve) => setTimeout(resolve, 120)) },
+        readerPushedAt: () => isScrolling && isPushed ? performance.now() - 10 : -Infinity,
+      })
+      window.windowStart.value = 200
+      window.windowEnd.value = 204
+      window.rememberAnchor()
+      watch([window.windowStart, window.placeholderTopPx], () => window.holdAnchor(), { flush: 'sync' })
+      window.fill()
+      await vi.advanceTimersByTimeAsync(300)
+      isScrolling = true
+      let most = 0
+      for (let move = 0; move < 150; move++) {
+        await vi.advanceTimersByTimeAsync(every)
+        viewport.scrollTop += step
+        window.rememberAnchor()
+        window.fill()
+        await nextTick()
+        most = Math.max(most, window.windowEnd.value - window.windowStart.value)
+      }
+      return { most, first: asked[0]! }
+    } finally { vi.useRealTimers() }
+  }
+
+  it('scrolling up mounts no more pages than scrolling down: the view moved for pages come or gone above is not the reader\'s speed', async () => {
+    const down = await scrolled(400, 16, false), up = await scrolled(-400, 16, false)
+    expect(up.most).toBeLessThanOrEqual(down.most + 4)
+  })
+
+  it('the first move of a wheel scroll, which tells no speed yet, mounts a whole edge of pages; a place brought into view, one page', async () => {
+    expect((await scrolled(400, 16)).first).toBe(2)
+    expect((await scrolled(400, 16, false)).first).toBe(1)
   })
 })
 

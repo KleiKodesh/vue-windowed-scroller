@@ -78,6 +78,8 @@ export interface WindowedScrollerWindowOptions {
   axis?: ScrollAxis
   /** A row's exact size along the axis when the list knows it (the scroller's rowSizes), else null. */
   rowSize?: (index: number) => number | null
+  /** When the reader last pushed the view by hand (wheel, touch, the bar; performance.now()): a move after it is their scroll, not a place brought into view. */
+  readerPushedAt?: () => number
 }
 
 export interface WindowedScrollerLandingOptions {
@@ -342,7 +344,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const top = textTop(text.node, text.offset)
     if (top == null) return false
     const delta = Math.round((top - viewport.getBoundingClientRect().top - text.top) / cssZoom(viewport))
-    if (delta !== 0) viewport.scrollTop += delta
+    if (delta !== 0) setOwnScroll(viewport, viewport.scrollTop + delta)
     heldScrollTop = viewport.scrollTop
     return true
   }
@@ -364,7 +366,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewport = options.viewport()
     if (!viewport) return
     if (isPinnedToEnd && windowEnd.value >= options.count()) {
-      axis.setScroll(viewport, axis.scrollSize(viewport))
+      setOwnScroll(viewport, axis.scrollSize(viewport))
       heldScrollTop = axis.scroll(viewport)
       rememberAnchor()
       return
@@ -386,7 +388,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       : offsetInto
     const top = measuredTop(viewport, row)
     const expected = Math.max(0, Math.round(top + scaled))
-    if (axis.scroll(viewport) !== expected) axis.setScroll(viewport, expected)
+    if (axis.scroll(viewport) !== expected) setOwnScroll(viewport, expected)
     heldScrollTop = axis.scroll(viewport)
     anchor.offsetTop = measuredTop(viewport, row)
     anchor.offsetHeight = height
@@ -405,7 +407,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const row = options.rowElement(anchor.index)
     if (!row) return
     const delta = Math.round(measuredTop(viewport, row) - anchor.offsetTop)
-    if (delta !== 0) axis.setScroll(viewport, axis.scroll(viewport) + delta)
+    if (delta !== 0) setOwnScroll(viewport, axis.scroll(viewport) + delta)
   }
 
   /** The view was scrolled, by the reader or a landing: where it is now says again whether the end is what is read. */
@@ -551,7 +553,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const rowRect = row.getBoundingClientRect()
     const scroll = axis.scroll(viewport)
     const zoom = cssZoom(viewport)
-    axis.setScroll(viewport,
+    setOwnScroll(viewport,
       landing.align === 'end'
         ? Math.ceil(axis.rectEnd(rowRect, viewportRect) / zoom + scroll - axis.client(viewport) + offset)
         : Math.max(0, Math.round(axis.rectStart(rowRect, viewportRect) / zoom + scroll + offset)))
@@ -674,8 +676,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   let lastScrollTop = 0
   let scrollSpeedPxPerMs = 0
 
+  /** The scroller sets the scroll itself (a hold, a landing): the reader has not moved by that, so their speed is measured on from there. */
+  function setOwnScroll(viewport: HTMLElement, to: number): void {
+    const before = axis.scroll(viewport)
+    axis.setScroll(viewport, to)
+    lastScrollTop += axis.scroll(viewport) - before
+  }
+
   /**
-   * How fast the view scrolls, from one move to the next. One move by itself (a caret brought into view) is no speed: taken for one, it
+   * How fast the reader scrolls, from one move to the next. One move by itself (a caret brought into view) is no speed: taken for one, it
    * mounted the pages of 600 ms of scrolling that never came.
    */
   function measureScrollSpeed(scroll: number): void {
@@ -712,13 +721,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   /**
    * The rows covering the extension edge (at most EXTEND_ROWS) plus whatever covers `shortfallPx` of edge already lost
    * and the next LOOKAHEAD_MS of scrolling, at the mounted average. Rows of known size (rowSize) can be as tall as the screen
-   * (pages): only what covers the shortfall and the scrolling, and a quarter of the edge so that rows of a line do not come one by one.
+   * (pages): only what covers the shortfall and the scrolling, and a quarter of the edge so that rows of a line do not come one by one -
+   * the whole edge where the reader scrolls by hand (readerPushedAt), whose first move tells no speed yet.
    * VS Code draws the lines in view and none ahead (viewLayer.ts ViewLayerRenderer.render); a page is ahead here, as its text is read from the file.
    */
   function rowsToExtend(viewport: HTMLElement, side: 'top' | 'bottom', shortfallPx: number): number {
     const aheadPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
     const next = side === 'bottom' ? windowEnd.value : windowStart.value - 1
-    if (options.rowSize?.(next) != null) return rowsCovering(next, side === 'bottom' ? 1 : -1, aheadPx + edgePx(viewport) / 4, MAX_EXTEND_ROWS)
+    const isPushed = performance.now() - (options.readerPushedAt?.() ?? -Infinity) < SCROLL_GOES_ON_MS
+    if (options.rowSize?.(next) != null) return rowsCovering(next, side === 'bottom' ? 1 : -1, aheadPx + edgePx(viewport) / (isPushed ? 1 : 4), MAX_EXTEND_ROWS)
     const mounted = windowEnd.value - windowStart.value
     if (mounted <= 0) return EXTEND_ROWS
     const averageRowPx = Math.max(1, (axis.scrollSize(viewport) - placeholdersPx()) / mounted)
@@ -766,7 +777,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         // Not when the render the blank caused already did it (the update hook holds the anchor row): a
         // second shift would stack on it and throw the view to the end of the list - the first window of a
         // list opened deep, whose rows above arrive at once.
-        if (axis.scroll(viewportBefore) === scrollBeforeBlank) axis.setScroll(viewportBefore, scrollBeforeBlank + estimatePx)
+        if (axis.scroll(viewportBefore) === scrollBeforeBlank) setOwnScroll(viewportBefore, scrollBeforeBlank + estimatePx)
         heldScrollTop = axis.scroll(viewportBefore)
         rememberAnchor()
       }

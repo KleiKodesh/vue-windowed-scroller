@@ -309,6 +309,7 @@ const {
   blockRange: (index) => flowPlan.value.blockRange(index),
   axis: scrollAxis,
   rowSize: (index) => (props.rowSizes && props.rowSizes.length === props.count && index < props.count ? props.rowSizes.sizeAt(index) : null),
+  readerPushedAt: () => isBarPressed ? performance.now() : pushedAt,
 })
 
 const renderedRange = computed(() => ({ start: windowStart.value, end: windowEnd.value }))
@@ -851,6 +852,13 @@ async function restart(index = 0, offsetPx = 0): Promise<boolean> {
   return landed
 }
 
+/** When a wheel or a finger last pushed the view (performance.now()). A key is none: an arrow in edited text brings its caret into view. */
+let pushedAt = -Infinity
+function onReaderScroll() {
+  pushedAt = performance.now()
+  onReaderPush()
+}
+
 /**
  * The reader pushes on - wheel (over the text or the bar), touch or a key. Anywhere but
  * at an end of the mounted rows the push scrolls, and the scroll event fills: nothing to
@@ -940,8 +948,8 @@ defineExpose({
   <div
     class="windowed-scroller"
     :class="{ 'is-horizontal': isHorizontal }"
-    @wheel.passive="onReaderPush"
-    @touchmove.passive="onReaderPush"
+    @wheel.passive="onReaderScroll"
+    @touchmove.passive="onReaderScroll"
   >
     <div
       ref="viewportElement"
