@@ -230,3 +230,28 @@ describe('useWindowedScrollerWindow never left unable to grow', () => {
     expect([window.windowStart.value, window.windowEnd.value]).toEqual([0, 40])
   })
 })
+
+describe('useWindowedScrollerWindow rememberAnchor', () => {
+  /** How often the words at the top are looked for (a hit test) at one look, the reader's row 20 px high and told to be `told`. */
+  function looks(told: number | null) {
+    const box = { top: 0, bottom: 400, left: 0, right: 100, width: 100, height: 400 }
+    const viewport = { scrollTop: 0, scrollHeight: 0, clientHeight: 400, getBoundingClientRect: () => box }
+    const row = { offsetTop: 0, offsetHeight: 20, getBoundingClientRect: () => ({ ...box, bottom: 20, height: 20 }) }
+    const window = useWindowedScrollerWindow({
+      count: () => 1, viewport: () => viewport as unknown as HTMLElement, rowElement: () => row as unknown as HTMLElement,
+      ensureRows: async () => {}, rowSize: () => told,
+    })
+    window.windowEnd.value = 1
+    let hits = 0
+    const before = globalThis.document
+    globalThis.document = { caretPositionFromPoint: () => { hits++; return null } } as unknown as Document
+    try { window.rememberAnchor() } finally { globalThis.document = before }
+    return hits
+  }
+
+  it('looks for the words at the top only where the row may take another size', () => {
+    expect(looks(20.4)).toBe(0)
+    expect(looks(30)).toBe(1)
+    expect(looks(null)).toBe(1)
+  })
+})

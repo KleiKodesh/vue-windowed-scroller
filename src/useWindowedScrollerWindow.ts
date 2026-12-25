@@ -266,7 +266,12 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       // re-wrap left at the top, and the reader's words would walk a line per step.
       const isOwnHold = scroll === heldScrollTop && textAnchor != null && row.contains(textAnchor.node)
       anchor = { index, offsetTop: measuredTop(viewport, row), offsetHeight: axis.size(row), scrollTop: scroll }
-      if (!isOwnHold) textAnchor = findTextAnchor(viewport, row)
+      // A row of a size the list told (rowSize) keeps that size whatever its content does: its words are looked for only before
+      // the patch that gives it another one. The look is a hit test over the row, 2.8 ms at each Enter of a page of text; VS Code
+      // holds a line's number and the distance to it, never its words (viewModelImpl.ts _captureStableViewport).
+      const told = options.rowSize?.(index) ?? null
+      if (told != null && Math.abs(told - anchor.offsetHeight) < 1) textAnchor = null
+      else if (!isOwnHold) textAnchor = findTextAnchor(viewport, row)
     }
   }
 
