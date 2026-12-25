@@ -771,7 +771,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       } else {
         const scrollBeforeBlank = axis.scroll(viewportBefore)
         placeholderTopPx.value = estimatePx
-        await nextTick()
+        await whenPatched()
         // The blank pushes the rows down: scroll by its height so the reader stays on their row,
         // with the blank above them to scroll into. Our own hold, not a move of the reader's.
         // Not when the render the blank caused already did it (the update hook holds the anchor row): a
@@ -933,6 +933,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const { value: start } = windowStart, { value: end } = windowEnd
     clampToCount()
     if (windowStart.value !== start || windowEnd.value !== end) await whenPatched()
+    // another change not drawn yet (an extension's blank above, set by a jump in the same tick): the view is not where its rows say
+    while (patchesPending > 0) await nextTick()
     const viewport = options.viewport()
     // a landing on its way: its rows are far from the viewport until it scrolls to them (it fills the window itself)
     if (!viewport || (landingAskedFor != null && landingAskedFor === landingGeneration)) return
