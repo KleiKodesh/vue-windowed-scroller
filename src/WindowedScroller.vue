@@ -282,6 +282,9 @@ function rowKind(index: number): WindowedScrollerRowKind {
   return props.rowKind?.(index) ?? 'inline'
 }
 
+/** The view is moving: a scroll was seen and its scrollend not yet. */
+let isMoving = false
+
 const {
   windowStart,
   windowEnd,
@@ -293,15 +296,18 @@ const {
   findRowIndexAt,
   rememberAnchor,
   holdAnchor,
+  holdAnchorThroughCut,
   holdAnchorThroughScroll,
   holdAnchorThroughLayout,
-  isHeldScrollTop,
   viewScrolled,
+  takeOwnScroll,
+  whenExtended,
   landAt,
   cancelLanding,
   refreshRows,
   snapToBlocks,
   fill,
+  trimAtRest,
 } = useWindowedScrollerWindow({
   count: () => props.count,
   viewport: () => viewportElement.value,
@@ -310,6 +316,7 @@ const {
   blockRange: (index) => flowPlan.value.blockRange(index),
   axis: scrollAxis,
   rowSize: (index) => (props.rowSizes && props.rowSizes.length === props.count && index < props.count ? props.rowSizes.sizeAt(index) : null),
+  isMoving: () => isMoving,
   readerPushedAt: () => isBarPressed ? performance.now() : pushedAt,
 })
 
@@ -391,7 +398,9 @@ function forgetUnmountedRows() {
 // changing height, a zoom arriving through attrs — is bracketed so the reader's row
 // ends up exactly where it was. Synchronous around the patch, so nothing (scroll
 // events, resize observers, paint) ever sees an un-held layout.
-onBeforeUpdate(rememberAnchor)
+onBeforeUpdate(() => {
+  rememberAnchor()
+})
 onUpdated(() => {
   forgetUnmountedRows()
   readDirection()
@@ -473,14 +482,28 @@ function barTargetAt(clientY: number): WindowedScrollerBarTarget | null {
 // corrects any such shift against the last anchor; on a plain reader scroll the
 // anchor row has not moved within the content and the hold is a no-op.
 function onViewportScroll() {
+  isMoving = true
+  // The browser cut the position, the content being too short for it: the reader did not move. Their place is held, and what is
+  // below it filled, which gives the room back.
+  if (holdAnchorThroughCut()) {
+    bar.syncFromViewport()
+    syncCrossBar()
+    fill()
+    return
+  }
   // Read before the hold below can move it: was this scroll our own hold's?
-  const isOwnHold = isHeldScrollTop()
+  const isOwnHold = takeOwnScroll()
   if (!isOwnHold) viewScrolled()
   holdAnchorThroughScroll()
   rememberAnchor()
   bar.syncFromViewport()
   syncCrossBar()
-  fill()
+  // Our own hold's scroll: the rows in view are the ones the hold kept in view, so the window is already filled for them - as
+  // VS Code's ScrollableElement keeps the position in its Scrollable model and the DOM scroll it wrote itself (DomScrollableElement
+  // onScroll -> element.scrollTop) changes no state, so nothing is laid out again for it (scrollableElement.ts _onDidScroll /
+  // Scrollable.setScrollPositionNow: no event when the position is the same). Filling here mounted rows in the scroll event's task,
+  // right after the layout the hold caused (62 ms task, KleiKodeshProject run 50694411197).
+  if (!isOwnHold) fill()
   if (isOwnHold) return
   hasMovedSinceMoveEnd = true
   emit('move', currentMoveSource())
@@ -511,6 +534,8 @@ function currentMoveSource(): WindowedScrollerMoveSource {
   return landingScrollEndOwed ?? 'reader'
 }
 function onViewportScrollEnd() {
+  isMoving = false
+  trimAtRest()
   if (landingsInFlight > 0 || isBarPressed) return
   const source = landingScrollEndOwed ?? (hasMovedSinceMoveEnd ? 'reader' : null)
   landingScrollEndOwed = null
@@ -570,7 +595,7 @@ function nudge(px: number): void {
     // The new place is the anchor NOW, not when the scroll event arrives a frame later:
     // a layout change before that (rows mounting above, a re-wrap) is held against the
     // anchor and would put the view back where the nudge started.
-    rememberAnchor()
+    rememberAnchor(true)
   })
 }
 
@@ -581,9 +606,98 @@ function isLanding(): boolean {
 
 // Layout changes that are not this component's own patch: a width change re-wrapping
 // every row, a font arriving. Held against the last remembered anchor.
-useElementResizeObserver(contentElement, () => {
+// Size changes the host told (rowsResized), not yet seen by the observer: the content's size change they add up to, and whether any
+// was in or above the window (those move what is shown and are held by the anchor; rows wholly below move nothing shown).
+let reportedResizePx = 0
+let reportedResizeMovesView = false
+let lastContentExtent: number | null = null
+// Vue's nextTick resolves after the flush the changes queued - this component's patch and its onUpdated anchor hold (post-flush
+// hooks run before the flush promise resolves); none queued: at once. Then a window extension under way (the told rows let it
+// mount the rows it asked for) is waited for as well - but at most until the next frame: an extension whose rows wait for the
+// host's layout must not hold the host's own relayout, which may be what brings those rows.
+async function whenUpdated(): Promise<void> {
+  await nextTick()
+  const view = viewportElement.value?.ownerDocument.defaultView
+  if (!view) return
+  let frame = 0, timer = 0
+  await Promise.race([
+    whenExtended().then(() => nextTick()),
+    new Promise<void>((resolve) => {
+      frame = view.requestAnimationFrame(() => resolve())
+      timer = view.setTimeout(() => resolve(), 100)           // a hidden window renders no frames
+    }),
+  ])
+  view.cancelAnimationFrame(frame)
+  view.clearTimeout(timer)
+}
+let reportedResizeGeneration = 0
+function rowsResized(changes: ReadonlyArray<readonly [index: number, deltaPx: number]>) {
+  if (changes.length === 0) return
+  for (const [index, delta] of changes) {
+    reportedResizePx += delta
+    if (index < windowEnd.value) reportedResizeMovesView = true
+  }
+  // Told sizes the observer never sees (they cancel out, or the rows' size did not change after all) must not be matched against a
+  // later, unrelated size change: forgotten once a frame has gone by. The observer runs after the next frame's animation callbacks
+  // (rendering steps: rAF, layout, resize observations), so by the second frame's callbacks it has had its turn.
+  const generation = ++reportedResizeGeneration
+  const view = viewportElement.value?.ownerDocument.defaultView
+  if (!view) return
+  const expire = () => {
+    if (generation !== reportedResizeGeneration) return
+    reportedResizePx = 0
+    reportedResizeMovesView = false
+  }
+  // a hidden window renders no frames (and observes no resize): expired by a timer there, and when the window turns hidden
+  const doc = view.document
+  if (doc.visibilityState === 'hidden') { view.setTimeout(expire, 100); return }
+  const onHidden = () => { if (doc.visibilityState === 'hidden') { doc.removeEventListener('visibilitychange', onHidden); expire() } }
+  doc.addEventListener('visibilitychange', onHidden)
+  view.requestAnimationFrame(() => view.requestAnimationFrame(() => { doc.removeEventListener('visibilitychange', onHidden); expire() }))
+}
+/**
+ * A content size change the host did not tell: the window is filled again - at once when the rows mounted no longer cover the
+ * viewport (nothing blank is ever shown), else in the next frame's animation callbacks. Filled inside the observer, the rows it
+ * mounted were laid out in the same frame as the change that resized the content (a 113 ms frame, KleiKodeshProject run
+ * 50713550806); VS Code renders a viewport change in the next animation frame too (view.ts _scheduleRender).
+ */
+let fillFrame: number | null = null
+let fillView: Window | null = null
+function fillAfterResize() {
+  const viewport = viewportElement.value
+  const view = viewport?.ownerDocument.defaultView
+  if (!viewport || !view || !isViewportCovered(viewport)) { fill(); return }
+  if (fillFrame !== null) return
+  fillView = view
+  fillFrame = view.requestAnimationFrame(() => { fillFrame = null; fill() })
+}
+/** The mounted rows reach past both ends of the viewport (read after layout: the observer's own frame). */
+function isViewportCovered(viewport: HTMLElement): boolean {
+  if (windowEnd.value <= windowStart.value) return false
+  const first = rowElement(windowStart.value), last = rowElement(windowEnd.value - 1)
+  if (!first || !last) return false
+  const box = viewport.getBoundingClientRect(), top = first.getBoundingClientRect(), bottom = last.getBoundingClientRect()
+  return isHorizontal
+    ? Math.min(top.left, bottom.left) <= box.left && Math.max(top.right, bottom.right) >= box.right
+    : top.top <= box.top && bottom.bottom >= box.bottom
+}
+onBeforeUnmount(() => { if (fillFrame !== null) fillView?.cancelAnimationFrame(fillFrame) })
+useElementResizeObserver(contentElement, (entries) => {
+  const box = entries[entries.length - 1]?.contentRect
+  const extent = box ? (isHorizontal ? box.width : box.height) : null
+  const change = extent != null && lastContentExtent != null ? extent - lastContentExtent : null
+  if (extent != null) lastContentExtent = extent
+  const isReported = change != null && reportedResizePx !== 0 && Math.abs(change - reportedResizePx) <= 1
+  const movesView = reportedResizeMovesView
+  reportedResizePx = 0
+  reportedResizeMovesView = false
+  // only rows below the window changed, as the host told: the rows shown did not move - the scrollbar only (VS Code adjusts
+  // nothing but the scroll height for lines below the viewport)
+  if (isReported && !movesView) { bar.syncFromViewport(); syncCrossBar(); return }
   holdAnchorThroughLayout()
-  fill()
+  // rows above the window as told: the anchor hold puts back what is shown (VS Code moves scrollTop by their height delta); the
+  // window holds the same rows, so nothing is filled
+  if (!isReported) fillAfterResize()
   bar.syncFromViewport()
   syncCrossBar()
 })
@@ -933,6 +1047,8 @@ defineExpose({
   scrollToIndex,
   restart,
   replaceRows,
+  rowsResized,
+  whenUpdated,
   revealIndex,
   nudge,
   isLanding,

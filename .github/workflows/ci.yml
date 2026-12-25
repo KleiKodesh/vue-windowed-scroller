@@ -3,6 +3,7 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
 jobs:
   test:
     runs-on: ubuntu-24.04  # Playwright 1.59 has no browsers for 26.04

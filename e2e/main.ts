@@ -10,6 +10,8 @@ const held: (() => void)[] = []
 const rig = {
   mode: 'ok' as Mode,
   requests: 0,
+  /** Reader moves the scroller reported (its 'move' event): a scroll it took for the reader's, which fills the window. */
+  moves: 0,
   /** Answers every request held in 'slow' mode. */
   release() { for (const resolve of held.splice(0)) resolve() },
   setCount(value: number) { count.value = value },
@@ -47,12 +49,14 @@ const isNamed = query.get('named') === '1'
 const isFlow = query.get('flow') === '1'
 if (isNamed) { rig.names = Array.from({ length: count.value }, (_, index) => index); rig.nextName = count.value }
 const nameOf = (index: number) => isNamed ? rig.names[index]! : index
-const extent = (index: number) => isTall ? 900 + (index % 3) * 100 : 24 + (index % 5) * 8
+// ?lines=1: paragraphs of 1 to 90 lines, no size told
+const isLines = query.get('lines') === '1'
+const extent = (index: number) => isTall ? 900 + (index % 3) * 100 : isLines ? 20 * (1 + (index * 37) % 90) : 24 + (index % 5) * 8
 const rowSizes = isTall ? WindowedScrollerRowSizes.of(Float64Array.from({ length: count.value }, (_, index) => extent(index))) : undefined
 
 createApp({
   render: () =>
-    h(WindowedScroller, { ref: scroller, count: count.value, ensureRows, axis, dir, rowSizes, pinnedIndexes: pinned.value, ...(isFlow ? { mode: 'flow' as const } : {}), tabindex: 0, id: 'viewport' }, {
+    h(WindowedScroller, { ref: scroller, count: count.value, ensureRows, axis, dir, rowSizes, pinnedIndexes: pinned.value, ...(isFlow ? { mode: 'flow' as const } : {}), tabindex: 0, id: 'viewport', onMove: () => { rig.moves++ } }, {
       row: ({ index }: { index: number }) => isFlow ? `row ${nameOf(index)}` : h('div', { style: axis === 'horizontal' ? `width:${extent(index) * 3}px;height:200px` : `height:${extent(nameOf(index))}px` }, `row ${nameOf(index)}`),
     }),
 }).mount('#app')

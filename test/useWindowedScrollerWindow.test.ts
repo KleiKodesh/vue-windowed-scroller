@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { nextTick, watch } from 'vue'
 import { useWindowedScrollerWindow } from '../src/useWindowedScrollerWindow'
 
+/** The document of a fake viewport: its window draws no frame. */
+const ownerDocument = { visibilityState: 'visible', defaultView: { requestAnimationFrame: () => 0, setTimeout: () => 0 } }
+
 /**
  * A list whose count can change while a landing waits for its rows — a document whose length is
  * an estimate until its rows are read. Rows are 20 px tall and laid out from the window start.
@@ -16,7 +19,7 @@ function makeList(initialCount: number, countAfterFetch: number, landingFetches:
   const viewport = {
     scrollTop: 0,
     scrollHeight: 0,
-    clientHeight: 400,
+    clientHeight: 400, ownerDocument,
     getBoundingClientRect: () => ({ top: 0 }),
   }
   const window = useWindowedScrollerWindow({
@@ -65,9 +68,9 @@ describe('useWindowedScrollerWindow landAt', () => {
 })
 
 describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-list)', () => {
-  function withViewport(start: number, end: number, readerRow: number) {
+  function withViewport(start: number, end: number, readerRow: number, measured = false) {
     const rowHeight = 20
-    const viewport = { scrollTop: (readerRow - start) * rowHeight, scrollHeight: 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }) }
+    const viewport = { scrollTop: (readerRow - start) * rowHeight, get scrollHeight() { return measured ? (window.windowEnd.value - window.windowStart.value) * rowHeight : 0 }, clientHeight: 400, ownerDocument, getBoundingClientRect: () => ({ top: 0 }) }
     const window = useWindowedScrollerWindow({
       count: () => 2_000,
       viewport: () => viewport as unknown as HTMLElement,
@@ -108,7 +111,68 @@ describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-lis
     const window = withViewport(100, 160, 110)
     window.replaceRows(120, 0, 30_000)
     expect(window.windowStart.value).toBe(100)
-    expect(window.windowEnd.value).toBe(120 + 300)
+    // as many rows as were mounted (60): fill grows it as the reader goes
+    expect(window.windowEnd.value).toBe(100 + 60)
+  })
+
+  it('a large insert under the reader mounts what covers the viewport and its edge when that is more than was mounted', () => {
+    // 60 rows of 20 px mounted (1200 px), the reader 10 rows down, a 400 px viewport: the viewport plus the 1200 px edge
+    // needs (200 + 400 + 1200) / 20 = 90 rows - a tree node of 100 children opened there shows no blank space
+    const window = withViewport(100, 160, 110, true)
+    window.replaceRows(120, 0, 100)
+    expect(window.windowStart.value).toBe(100)
+    expect(window.windowEnd.value).toBe(100 + 90)
+  })
+
+  it('small replacements over and over (pages laid out around a jump) never widen the window past what the far side keeps', async () => {
+    const window = withViewport(100, 160, 110, true)
+    for (let step = 0; step < 50; step++) {
+      window.replaceRows(130, 1, 3)
+      await nextTick()                                                 // each is drawn, then trimmed (settleAfterPatch)
+      await nextTick()
+      // the viewport at 200 px, 400 px high, and 1.5 edges of 1200 px: 120 rows, with the one the limit falls in and the step's own
+      expect(window.windowEnd.value - window.windowStart.value).toBeLessThanOrEqual(124)
+    }
+  })
+
+  it('fill trims rows mounted far below the viewport when nothing needs to grow', () => {
+    const window = withViewport(100, 400, 170, true)
+    window.fill()
+    // the far side keeps 1.5 edges (1800 px) below the 400 px viewport at 1400 px: (1400 + 400 + 1800) / 20 = 180 rows
+    expect(window.windowEnd.value - window.windowStart.value).toBeLessThanOrEqual(182)
+    expect(window.windowStart.value).toBe(100)
+  })
+
+  it('fill trims rows mounted far above the viewport when nothing needs to grow', () => {
+    const window = withViewport(100, 400, 300, true)
+    window.fill()
+    // the reader 4000 px down, the near side keeps 1800 px: rows ending above 2200 px (110 rows) go
+    expect(window.windowStart.value).toBeGreaterThanOrEqual(200)
+    expect(window.windowEnd.value).toBe(400)
+  })
+
+  it('a change starting above the window (at < start < changeEnd): bounded from the new start', () => {
+    const window = withViewport(100, 160, 100, true)
+    // 25 rows from 80 become 65. scrollHeight is read after windowStart moved to 80: (160 - 80) x 20 = 1600 px over the 60
+    // rows mounted = 26.7 px a row, so the viewport plus its edge, (0 + 400 + 1200) px, cover 60 rows from the new start
+    window.replaceRows(80, 25, 65)
+    expect(window.windowStart.value).toBe(80)
+    expect(window.windowEnd.value).toBe(80 + 60)
+    expect(window.windowEnd.value).toBeGreaterThanOrEqual(100)
+    expect(window.windowEnd.value).toBeLessThanOrEqual(160)
+  })
+
+  it('before any layout (nothing measured) a small insert keeps the mounted rows plus the new ones', () => {
+    const window = withViewport(100, 160, 110)
+    // inserted (10) <= mounted (60): the bound is mounted + inserted, so every row after the insert stays
+    window.replaceRows(120, 0, 10)
+    expect([window.windowStart.value, window.windowEnd.value]).toEqual([100, 170])
+  })
+
+  it('a relayout that replaces many rows step by step keeps the mounted count (pages: no pile-up in the DOM)', () => {
+    const window = withViewport(100, 110, 105)
+    for (let step = 0; step < 20; step++) window.replaceRows(100, 120, 150)
+    expect(window.windowEnd.value - window.windowStart.value).toBeLessThanOrEqual(10)
   })
 
   it('keeps the rows after a small insert below the reader', () => {
@@ -151,7 +215,7 @@ describe('useWindowedScrollerWindow never left unable to grow', () => {
     const requests: { start: number; end: number; resolve: () => void; reject: (reason: Error) => void }[] = []
     const viewport = {
       scrollTop: 400,
-      clientHeight: 400,
+      clientHeight: 400, ownerDocument,
       get scrollHeight() { return (window.windowEnd.value - window.windowStart.value) * rowHeight },
       getBoundingClientRect: () => ({ top: 0 }),
     }
@@ -237,7 +301,7 @@ describe('useWindowedScrollerWindow rows of known size, as tall as the screen (p
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
     try {
       const PAGE = 1_150, asked: number[] = []
-      const viewport = { scrollTop: 0, clientHeight: 800, get scrollHeight() { return window.windowEnd.value * PAGE }, getBoundingClientRect: () => ({ top: 0 }) }
+      const viewport = { scrollTop: 0, clientHeight: 800, ownerDocument, get scrollHeight() { return window.windowEnd.value * PAGE }, getBoundingClientRect: () => ({ top: 0 }) }
       const window = useWindowedScrollerWindow({
         count: () => 100, viewport: () => viewport as unknown as HTMLElement, rowSize: () => PAGE,
         rowElement: (index) => index < window.windowEnd.value ? ({ offsetTop: index * PAGE, offsetHeight: PAGE, getBoundingClientRect: () => ({ top: index * PAGE - viewport.scrollTop, bottom: (index + 1) * PAGE - viewport.scrollTop }) } as unknown as HTMLElement) : null,
@@ -261,7 +325,7 @@ describe('useWindowedScrollerWindow rows of known size, as tall as the screen (p
       const PAGE = 1_150, asked: number[] = []
       let isScrolling = false
       const topOf = (index: number): number => window.placeholderTopPx.value + (index - window.windowStart.value) * PAGE
-      const viewport = { scrollTop: step > 0 ? 2_400 : 1_500, clientHeight: 800, get scrollHeight(): number { return topOf(window.windowEnd.value) + window.placeholderBottomPx.value }, getBoundingClientRect: () => ({ top: 0 }) }
+      const viewport = { scrollTop: step > 0 ? 2_400 : 1_500, clientHeight: 800, ownerDocument, get scrollHeight(): number { return topOf(window.windowEnd.value) + window.placeholderBottomPx.value }, getBoundingClientRect: () => ({ top: 0 }) }
       const window = useWindowedScrollerWindow({
         count: () => 400, viewport: () => viewport as unknown as HTMLElement, rowSize: () => PAGE,
         rowElement: (index) => index >= window.windowStart.value && index < window.windowEnd.value
@@ -303,18 +367,16 @@ describe('useWindowedScrollerWindow rows of known size, as tall as the screen (p
 describe('useWindowedScrollerWindow rememberAnchor', () => {
   /** How often the words at the top are looked for (a hit test) at one look, the reader's row 20 px high and told to be `told`. */
   function looks(told: number | null) {
+    let hits = 0
     const box = { top: 0, bottom: 400, left: 0, right: 100, width: 100, height: 400 }
-    const viewport = { scrollTop: 0, scrollHeight: 0, clientHeight: 400, getBoundingClientRect: () => box }
+    const viewport = { scrollTop: 0, scrollHeight: 0, clientHeight: 400, ownerDocument: { ...ownerDocument, caretPositionFromPoint: () => { hits++; return null } }, getBoundingClientRect: () => box }
     const row = { offsetTop: 0, offsetHeight: 20, getBoundingClientRect: () => ({ ...box, bottom: 20, height: 20 }) }
     const window = useWindowedScrollerWindow({
       count: () => 1, viewport: () => viewport as unknown as HTMLElement, rowElement: () => row as unknown as HTMLElement,
       ensureRows: async () => {}, rowSize: () => told,
     })
     window.windowEnd.value = 1
-    let hits = 0
-    const before = globalThis.document
-    globalThis.document = { caretPositionFromPoint: () => { hits++; return null } } as unknown as Document
-    try { window.rememberAnchor() } finally { globalThis.document = before }
+    window.rememberAnchor()
     return hits
   }
 
