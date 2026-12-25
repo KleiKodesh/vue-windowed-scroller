@@ -97,7 +97,7 @@ describe('useWindowedScrollerBarMapping rowSizes', () => {
       windowEnd,
       rowElement: (index) =>
         index >= windowStart.value && index < windowEnd.value
-          ? ({ offsetTop: offsetOf(index), offsetHeight: sizes[index]! } as HTMLElement)
+          ? ({ offsetTop: offsetOf(index), offsetHeight: sizes.sizeAt(index) } as HTMLElement)
           : null,
       findRowIndexAt: () => windowStart.value,
       landAt: async () => {},
