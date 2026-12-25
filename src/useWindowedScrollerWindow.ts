@@ -48,6 +48,8 @@ const MAX_EXTEND_ROWS = 300
 const MIN_EDGE_PX = 1200
 /** A fast scroll asks for the rows it will have eaten through in this long, so the fetch stays ahead of it. */
 const LOOKAHEAD_MS = 600
+/** A scroll this long after the one before it is a move of its own: it says nothing of a speed. */
+const SCROLL_GOES_ON_MS = 250
 /**
  * Rows this far outside the viewport are kept when the far side is trimmed, as a
  * multiple of the extension edge. MUST exceed 1: trimming below the edge would put
@@ -657,24 +659,32 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     }
     if (!viewport || isWindowChangePending() || windowEnd.value <= windowStart.value) return
     const count = options.count()
-    const now = performance.now()
-    const elapsed = now - lastFillAt
     const scroll = axis.scroll(viewport)
-    scrollSpeedPxPerMs = elapsed > 0 && elapsed < 250 ? Math.abs(scroll - lastFillScrollTop) / elapsed : 0
-    lastFillAt = now
-    lastFillScrollTop = scroll
+    measureScrollSpeed(scroll)
     const edge = edgePx(viewport)
     const belowViewport = axis.scrollSize(viewport) - scroll - axis.client(viewport)
     if (windowEnd.value < count && belowViewport < edge) {
-      void extend('bottom', rowsToExtend(viewport, edge - belowViewport))
+      void extend('bottom', rowsToExtend(viewport, 'bottom', edge - belowViewport))
     } else if (windowStart.value > 0 && scroll < edge) {
-      void extend('top', rowsToExtend(viewport, edge - scroll))
+      void extend('top', rowsToExtend(viewport, 'top', edge - scroll))
     }
   }
 
-  let lastFillAt = 0
-  let lastFillScrollTop = 0
+  let lastScrolledAt = -Infinity
+  let lastScrollTop = 0
   let scrollSpeedPxPerMs = 0
+
+  /**
+   * How fast the view scrolls, from one move to the next. One move by itself (a caret brought into view) is no speed: taken for one, it
+   * mounted the pages of 600 ms of scrolling that never came.
+   */
+  function measureScrollSpeed(scroll: number): void {
+    const now = performance.now(), elapsed = now - lastScrolledAt, goesOn = elapsed < SCROLL_GOES_ON_MS
+    if (scroll === lastScrollTop) { if (!goesOn) scrollSpeedPxPerMs = 0; return }
+    if (elapsed > 0) scrollSpeedPxPerMs = goesOn ? Math.abs(scroll - lastScrollTop) / elapsed : 0
+    lastScrolledAt = now
+    lastScrollTop = scroll
+  }
 
   /**
    * The row the reader is at when they have scrolled to the far end of a blank (see extend): its
@@ -701,15 +711,19 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
 
   /**
    * The rows covering the extension edge (at most EXTEND_ROWS) plus whatever covers `shortfallPx` of edge already lost
-   * and the next LOOKAHEAD_MS of scrolling, at the mounted average.
+   * and the next LOOKAHEAD_MS of scrolling, at the mounted average. Rows of known size (rowSize) can be as tall as the screen
+   * (pages): only what covers the shortfall and the scrolling, and a quarter of the edge so that rows of a line do not come one by one.
+   * VS Code draws the lines in view and none ahead (viewLayer.ts ViewLayerRenderer.render); a page is ahead here, as its text is read from the file.
    */
-  function rowsToExtend(viewport: HTMLElement, shortfallPx: number): number {
+  function rowsToExtend(viewport: HTMLElement, side: 'top' | 'bottom', shortfallPx: number): number {
+    const aheadPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
+    const next = side === 'bottom' ? windowEnd.value : windowStart.value - 1
+    if (options.rowSize?.(next) != null) return rowsCovering(next, side === 'bottom' ? 1 : -1, aheadPx + edgePx(viewport) / 4, MAX_EXTEND_ROWS)
     const mounted = windowEnd.value - windowStart.value
     if (mounted <= 0) return EXTEND_ROWS
     const averageRowPx = Math.max(1, (axis.scrollSize(viewport) - placeholdersPx()) / mounted)
-    const wantedPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
     const edgeRows = Math.min(EXTEND_ROWS, Math.ceil(edgePx(viewport) / averageRowPx))
-    return Math.min(MAX_EXTEND_ROWS, edgeRows + Math.ceil(wantedPx / averageRowPx))
+    return Math.min(MAX_EXTEND_ROWS, edgeRows + Math.ceil(aheadPx / averageRowPx))
   }
 
   /**

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { useWindowedScrollerWindow } from '../src/useWindowedScrollerWindow'
 
 /**
@@ -228,6 +228,29 @@ describe('useWindowedScrollerWindow never left unable to grow', () => {
     requests[0]!.resolve()
     expect(await landed).toBe(false)
     expect([window.windowStart.value, window.windowEnd.value]).toEqual([0, 40])
+  })
+})
+
+describe('useWindowedScrollerWindow rows of known size, as tall as the screen (pages)', () => {
+  it('a caret brought into view mounts one page more; a scroll that goes on, the pages it will reach', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    try {
+      const PAGE = 1_150, asked: number[] = []
+      const viewport = { scrollTop: 0, clientHeight: 800, get scrollHeight() { return window.windowEnd.value * PAGE }, getBoundingClientRect: () => ({ top: 0 }) }
+      const window = useWindowedScrollerWindow({
+        count: () => 100, viewport: () => viewport as unknown as HTMLElement, rowSize: () => PAGE,
+        rowElement: (index) => index < window.windowEnd.value ? ({ offsetTop: index * PAGE, offsetHeight: PAGE, getBoundingClientRect: () => ({ top: index * PAGE - viewport.scrollTop, bottom: (index + 1) * PAGE - viewport.scrollTop }) } as unknown as HTMLElement) : null,
+        ensureRows: async (start, end) => { asked.push(end - start) },
+      })
+      window.windowEnd.value = 3
+      const scrollTo = async (top: number) => { viewport.scrollTop = top; window.fill(); await vi.advanceTimersByTimeAsync(0) }
+      window.fill()
+      await vi.advanceTimersByTimeAsync(20)
+      await scrollTo(1_500)              // one move, 1,500 px in 20 ms
+      expect(asked).toEqual([1])
+      for (const top of [2_100, 2_700, 3_300]) { await vi.advanceTimersByTimeAsync(20); await scrollTo(top) }
+      expect(Math.max(...asked)).toBeGreaterThan(5)
+    } finally { vi.useRealTimers() }
   })
 })
 
