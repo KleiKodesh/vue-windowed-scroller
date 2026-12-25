@@ -694,7 +694,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
 
   /** The scroller sets the scroll itself (a hold, a landing): the reader has not moved by that, so their speed is measured on from there. */
   function setOwnScroll(viewport: HTMLElement, to: number): void {
-    const before = axis.scroll(viewport)
+    const before = axis.scroll(viewport), end = axis.scrollSize(viewport) - axis.client(viewport)
+    // (nor by the browser's cut, where the content became shorter than the place)
+    if (end < lastScrollTop - 1 && before >= end - 1) lastScrollTop = before
     axis.setScroll(viewport, to)
     lastScrollTop += axis.scroll(viewport) - before
   }
