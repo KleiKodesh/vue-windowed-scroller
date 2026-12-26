@@ -853,7 +853,7 @@ async function restart(index = 0, offsetPx = 0): Promise<boolean> {
   return landed
 }
 
-/** When a wheel or a finger last pushed the view (performance.now()). A key is none: an arrow in edited text brings its caret into view. */
+/** When a wheel, a finger or a key last pushed the view (performance.now()). A key in edited text is none: it moves the caret, which is brought into view. */
 let pushedAt = -Infinity
 function onReaderScroll() {
   pushedAt = performance.now()
@@ -892,7 +892,8 @@ function onViewportKeydown(event: KeyboardEvent) {
       if (props.endPaddingEm && viewport) scrollAxis.setScroll(viewport, scrollAxis.scrollSize(viewport))
     })
   } else if (SCROLLING_KEYS.has(event.key)) {
-    onReaderPush()
+    if ((event.target as HTMLElement).isContentEditable) onReaderPush()
+    else onReaderScroll()
   }
 }
 

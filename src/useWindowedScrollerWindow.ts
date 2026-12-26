@@ -78,7 +78,7 @@ export interface WindowedScrollerWindowOptions {
   axis?: ScrollAxis
   /** A row's exact size along the axis when the list knows it (the scroller's rowSizes), else null. */
   rowSize?: (index: number) => number | null
-  /** When the reader last pushed the view by hand (wheel, touch, the bar; performance.now()): a move after it is their scroll, not a place brought into view. */
+  /** When the reader last pushed the view by hand (wheel, touch, the bar, a key that scrolls; performance.now()): a move after it is their scroll, not a place brought into view. */
   readerPushedAt?: () => number
 }
 
@@ -691,6 +691,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   let lastScrolledAt = -Infinity
   let lastScrollTop = 0
   let scrollSpeedPxPerMs = 0
+  /** The moves going on began with the reader's push (a fling goes on after the finger). */
+  let isReadersScroll = false
 
   /** The scroller sets the scroll itself (a hold, a landing): the reader has not moved by that, so their speed is measured on from there. */
   function setOwnScroll(viewport: HTMLElement, to: number): void {
@@ -701,14 +703,18 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     lastScrollTop += axis.scroll(viewport) - before
   }
 
+  const isPushedByHand = () => performance.now() - (options.readerPushedAt?.() ?? -Infinity) < SCROLL_GOES_ON_MS
+
   /**
-   * How fast the reader scrolls, from one move to the next. One move by itself (a caret brought into view) is no speed: taken for one, it
-   * mounted the pages of 600 ms of scrolling that never came.
+   * How fast the reader scrolls, from one move to the next. A move the page makes (a caret brought into view) is no speed, nor is the reader's
+   * first: taken for one, it mounted the pages of 600 ms of scrolling that never came (five pages at one press of a held Enter, which
+   * brings its line into view in two moves).
    */
   function measureScrollSpeed(scroll: number): void {
     const now = performance.now(), elapsed = now - lastScrolledAt, goesOn = elapsed < SCROLL_GOES_ON_MS
     if (scroll === lastScrollTop) { if (!goesOn) scrollSpeedPxPerMs = 0; return }
-    if (elapsed > 0) scrollSpeedPxPerMs = goesOn ? Math.abs(scroll - lastScrollTop) / elapsed : 0
+    isReadersScroll = (goesOn && isReadersScroll) || isPushedByHand()
+    if (elapsed > 0) scrollSpeedPxPerMs = goesOn && isReadersScroll ? Math.abs(scroll - lastScrollTop) / elapsed : 0
     lastScrolledAt = now
     lastScrollTop = scroll
   }
@@ -746,8 +752,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   function rowsToExtend(viewport: HTMLElement, side: 'top' | 'bottom', shortfallPx: number): number {
     const aheadPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
     const next = side === 'bottom' ? windowEnd.value : windowStart.value - 1
-    const isPushed = performance.now() - (options.readerPushedAt?.() ?? -Infinity) < SCROLL_GOES_ON_MS
-    if (options.rowSize?.(next) != null) return rowsCovering(next, side === 'bottom' ? 1 : -1, aheadPx + edgePx(viewport) / (isPushed ? 1 : 4), MAX_EXTEND_ROWS)
+    if (options.rowSize?.(next) != null) return rowsCovering(next, side === 'bottom' ? 1 : -1, aheadPx + edgePx(viewport) / (isPushedByHand() ? 1 : 4), MAX_EXTEND_ROWS)
     const mounted = windowEnd.value - windowStart.value
     if (mounted <= 0) return EXTEND_ROWS
     const averageRowPx = Math.max(1, (axis.scrollSize(viewport) - placeholdersPx()) / mounted)

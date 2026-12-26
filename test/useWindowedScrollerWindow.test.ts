@@ -233,15 +233,16 @@ describe('useWindowedScrollerWindow never left unable to grow', () => {
 })
 
 describe('useWindowedScrollerWindow rows of known size, as tall as the screen (pages)', () => {
-  it('a caret brought into view mounts one page more; a scroll that goes on, the pages it will reach', async () => {
+  it('a caret brought into view mounts one page more, in one move or in several; a scroll by hand that goes on, the pages it will reach', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
     try {
       const PAGE = 1_150, asked: number[] = []
+      let pushedAt = -Infinity
       const viewport = { scrollTop: 0, clientHeight: 800, get scrollHeight() { return window.windowEnd.value * PAGE }, getBoundingClientRect: () => ({ top: 0 }) }
       const window = useWindowedScrollerWindow({
         count: () => 100, viewport: () => viewport as unknown as HTMLElement, rowSize: () => PAGE,
         rowElement: (index) => index < window.windowEnd.value ? ({ offsetTop: index * PAGE, offsetHeight: PAGE, getBoundingClientRect: () => ({ top: index * PAGE - viewport.scrollTop, bottom: (index + 1) * PAGE - viewport.scrollTop }) } as unknown as HTMLElement) : null,
-        ensureRows: async (start, end) => { asked.push(end - start) },
+        ensureRows: async (start, end) => { asked.push(end - start) }, readerPushedAt: () => pushedAt,
       })
       window.windowEnd.value = 3
       const scrollTo = async (top: number) => { viewport.scrollTop = top; window.fill(); await vi.advanceTimersByTimeAsync(0) }
@@ -250,7 +251,12 @@ describe('useWindowedScrollerWindow rows of known size, as tall as the screen (p
       await scrollTo(1_500)              // one move, 1,500 px in 20 ms
       expect(asked).toEqual([1])
       for (const top of [2_100, 2_700, 3_300]) { await vi.advanceTimersByTimeAsync(20); await scrollTo(top) }
-      expect(Math.max(...asked)).toBeGreaterThan(5)
+      expect(Math.max(...asked)).toBe(1)
+      pushedAt = performance.now()
+      // (a fling goes on by itself after the push)
+      for (let top = 3_900; top <= 12_900; top += 600) { await vi.advanceTimersByTimeAsync(20); await scrollTo(top) }
+      expect(performance.now() - pushedAt).toBeGreaterThan(300)
+      expect(asked[asked.length - 1]).toBeGreaterThan(5)
     } finally { vi.useRealTimers() }
   })
 
