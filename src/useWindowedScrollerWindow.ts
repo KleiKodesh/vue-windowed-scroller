@@ -551,6 +551,9 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     endLandingRequest(generation)
     viewScrolled()
     rememberAnchor()
+    // the way a landing went is no speed of the reader's: the rows for a fling (LOOKAHEAD_MS) are not asked for after it. VS Code draws
+    // after a jump the lines of the viewport alone, as after any scroll (viewLayer.ts ViewLayerRenderer.render)
+    lastFillAt = 0
     fill()
     return true
   }
