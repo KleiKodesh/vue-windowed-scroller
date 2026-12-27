@@ -23,6 +23,7 @@ const rig = {
     pinned.value = pinned.value.flatMap((index) => index < at ? [index] : index < at + removed ? [] : [index + inserted - removed])
     count.value = rig.names.length
   },
+  nudge: (px: number) => scroller.value!.nudge(px),
   nextName: 0,
   pin(index: number) { pinned.value = [index] },
   pinned: () => pinned.value,

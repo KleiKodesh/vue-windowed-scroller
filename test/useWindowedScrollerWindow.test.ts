@@ -63,6 +63,35 @@ describe('useWindowedScrollerWindow landAt', () => {
   })
 })
 
+describe('useWindowedScrollerWindow after a far jump', () => {
+  it('mounts no more rows than after a first landing there: the jump is not a fling', async () => {
+    const rowHeight = 20
+    // rows stand where they would in the whole list, so that a jump moves the scroll as far as it goes in the list
+    const viewport = {
+      scrollTop: 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }),
+      get scrollHeight() { return window.windowEnd.value * rowHeight },
+    }
+    const window = useWindowedScrollerWindow({
+      count: () => 50_000,
+      viewport: () => viewport as unknown as HTMLElement,
+      rowElement: (index) => index >= window.windowStart.value && index < window.windowEnd.value
+        ? ({ offsetTop: index * rowHeight, offsetHeight: rowHeight, getBoundingClientRect: () => ({ top: index * rowHeight - viewport.scrollTop }) } as unknown as HTMLElement)
+        : null,
+      ensureRows: async () => {},
+    })
+    const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
+    const mounted = () => window.windowEnd.value - window.windowStart.value
+    await window.landAt(1)
+    await settle()
+    const first = mounted()
+    await window.landAt(37_500)
+    await settle()
+    await window.landAt(1)
+    await settle()
+    expect(mounted()).toBeLessThanOrEqual(first)
+  })
+})
+
 describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-list)', () => {
   function withViewport(start: number, end: number, readerRow: number) {
     const rowHeight = 20
@@ -228,34 +257,5 @@ describe('useWindowedScrollerWindow never left unable to grow', () => {
     requests[0]!.resolve()
     expect(await landed).toBe(false)
     expect([window.windowStart.value, window.windowEnd.value]).toEqual([0, 40])
-  })
-})
-
-describe('useWindowedScrollerWindow after a far jump', () => {
-  it('mounts no more rows than after a first landing there: the jump is not a fling', async () => {
-    const rowHeight = 20
-    // rows stand where they would in the whole list, so that a jump moves the scroll as far as it goes in the list
-    const viewport = {
-      scrollTop: 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }),
-      get scrollHeight() { return window.windowEnd.value * rowHeight },
-    }
-    const window = useWindowedScrollerWindow({
-      count: () => 50_000,
-      viewport: () => viewport as unknown as HTMLElement,
-      rowElement: (index) => index >= window.windowStart.value && index < window.windowEnd.value
-        ? ({ offsetTop: index * rowHeight, offsetHeight: rowHeight, getBoundingClientRect: () => ({ top: index * rowHeight - viewport.scrollTop }) } as unknown as HTMLElement)
-        : null,
-      ensureRows: async () => {},
-    })
-    const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
-    const mounted = () => window.windowEnd.value - window.windowStart.value
-    await window.landAt(1)
-    await settle()
-    const first = mounted()
-    await window.landAt(37_500)
-    await settle()
-    await window.landAt(1)
-    await settle()
-    expect(mounted()).toBeLessThanOrEqual(first)
   })
 })

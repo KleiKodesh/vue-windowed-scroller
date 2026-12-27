@@ -292,6 +292,7 @@ const {
   rememberAnchor,
   holdAnchor,
   holdAnchorThroughScroll,
+  setOwnScroll,
   isHeldScrollTop,
   viewScrolled,
   landAt,
@@ -562,7 +563,7 @@ function nudge(px: number): void {
   const viewport = viewportElement.value
   if (!viewport || px === 0) return
   void runLanding(async () => {
-    scrollAxis.setScroll(viewport, scrollAxis.scroll(viewport) + px)
+    setOwnScroll(viewport, scrollAxis.scroll(viewport) + px)
     // The new place is the anchor NOW, not when the scroll event arrives a frame later:
     // a layout change before that (rows mounting above, a re-wrap) is held against the
     // anchor and would put the view back where the nudge started.
@@ -878,7 +879,7 @@ function onViewportKeydown(event: KeyboardEvent) {
     // Landing aligns the last row's bottom to the viewport's; the end padding lies below it.
     void landOn(props.count - 1, { align: 'end' }, true).then(() => {
       const viewport = viewportElement.value
-      if (props.endPaddingEm && viewport) scrollAxis.setScroll(viewport, scrollAxis.scrollSize(viewport))
+      if (props.endPaddingEm && viewport) setOwnScroll(viewport, scrollAxis.scrollSize(viewport))
     })
   } else if (SCROLLING_KEYS.has(event.key)) {
     onReaderPush()

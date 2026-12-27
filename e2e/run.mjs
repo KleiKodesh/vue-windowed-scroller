@@ -128,6 +128,49 @@ try {
     }
   })
 
+  // Only the reader's own scrolling asks for a fling's rows: a jump, End / Home and a nudge after a landing mount what a landing does
+  await test('jumps and nudges close together mount no more rows than one landing', async (page) => {
+    const told = await page.evaluate(async () => {
+      const { rig } = window, viewport = document.querySelector('#viewport')
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const mounted = async () => { await wait(400); return viewport.querySelectorAll('.windowed-scroller-row').length }
+      const press = (key) => viewport.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      await rig.scrollToIndex(5000)
+      const one = await mounted()
+      await rig.scrollToIndex(7000); await wait(20); await rig.scrollToIndex(1)
+      const back = await mounted()
+      await rig.scrollToIndex(7000); rig.nudge(400)
+      const nudged = await mounted()
+      press('End'); await wait(60); press('Home')
+      return { one, back, nudged, home: await mounted() }
+    })
+    return { pass: Math.max(told.back, told.nudged, told.home) <= told.one + 10, detail: JSON.stringify(told) }
+  })
+
+  for (const way of ['wheel', 'drag of the bar']) await test(`a fast ${way} right after a jump: the view stays covered with rows`, async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 30)      // (the thumb glides to its place)
+    const thumb = await page.evaluate(() => { const { left, top, width, height } = document.querySelector('.windowed-scroller-thumb').getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2 } })
+    const blank = () => page.evaluate(() => {
+      const box = document.querySelector('#viewport').getBoundingClientRect(), rows = [...document.querySelectorAll('.windowed-scroller-row:not(.pinned-out-of-window)')]
+      return Math.round(Math.max(0, box.bottom - rows.at(-1).getBoundingClientRect().bottom, rows[0].getBoundingClientRect().top - box.top))
+    })
+    const before = await state(page)
+    let worst = 0
+    if (way === 'wheel') await page.mouse.move(300, 300)
+    else { await page.mouse.move(thumb.x, thumb.y); await page.mouse.down() }
+    for (let i = 1; i <= 30; i++) {
+      if (way === 'wheel') await page.mouse.wheel(0, 900)
+      else await page.mouse.move(thumb.x, thumb.y + i * 5)
+      await frames(page, 2)
+      worst = Math.max(worst, await blank())
+    }
+    if (way !== 'wheel') await page.mouse.up()
+    await frames(page, 10)
+    const after = await state(page)
+    return { pass: worst === 0 && await blank() === 0 && after.first > before.last, detail: `rows ${before.first}-${before.last} -> ${after.first}-${after.last}, at most ${worst}px blank` }
+  })
+
   await test('a slow read: pushing meanwhile sends no extra requests; rows appear when it arrives', async (page) => {
     await setMode(page, 'slow')
     const stuck = await toEdge(page)

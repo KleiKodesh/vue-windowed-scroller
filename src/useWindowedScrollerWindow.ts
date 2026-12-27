@@ -335,7 +335,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const top = textTop(text.node, text.offset)
     if (top == null) return false
     const delta = Math.round((top - viewport.getBoundingClientRect().top - text.top) / cssZoom(viewport))
-    if (delta !== 0) viewport.scrollTop += delta
+    if (delta !== 0) setOwnScroll(viewport, axis.scroll(viewport) + delta)
     heldScrollTop = viewport.scrollTop
     return true
   }
@@ -357,7 +357,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const viewport = options.viewport()
     if (!viewport) return
     if (isPinnedToEnd && windowEnd.value >= options.count()) {
-      axis.setScroll(viewport, axis.scrollSize(viewport))
+      setOwnScroll(viewport, axis.scrollSize(viewport))
       heldScrollTop = axis.scroll(viewport)
       rememberAnchor()
       return
@@ -379,7 +379,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       : offsetInto
     const top = measuredTop(viewport, row)
     const expected = Math.max(0, Math.round(top + scaled))
-    if (axis.scroll(viewport) !== expected) axis.setScroll(viewport, expected)
+    if (axis.scroll(viewport) !== expected) setOwnScroll(viewport, expected)
     heldScrollTop = axis.scroll(viewport)
     anchor.offsetTop = measuredTop(viewport, row)
     anchor.offsetHeight = height
@@ -398,7 +398,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const row = options.rowElement(anchor.index)
     if (!row) return
     const delta = Math.round(measuredTop(viewport, row) - anchor.offsetTop)
-    if (delta !== 0) axis.setScroll(viewport, axis.scroll(viewport) + delta)
+    if (delta !== 0) setOwnScroll(viewport, axis.scroll(viewport) + delta)
   }
 
   /** The view was scrolled, by the reader or a landing: where it is now says again whether the end is what is read. */
@@ -674,6 +674,13 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   let lastFillScrollTop = 0
   let scrollSpeedPxPerMs = 0
 
+  /** Sets the scroll for the scroller itself (a hold, a nudge): no speed of the reader's, whose own moves alone ask for a fling's rows (fill). */
+  function setOwnScroll(viewport: HTMLElement, position: number) {
+    const before = axis.scroll(viewport)
+    axis.setScroll(viewport, position)
+    lastFillScrollTop += axis.scroll(viewport) - before
+  }
+
   /**
    * The row the reader is at when they have scrolled to the far end of a blank (see extend): its
    * estimated position, a screen further on so the landing is ahead of a fling rather than behind it.
@@ -750,7 +757,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         // Not when the render the blank caused already did it (the update hook holds the anchor row): a
         // second shift would stack on it and throw the view to the end of the list - the first window of a
         // list opened deep, whose rows above arrive at once.
-        if (axis.scroll(viewportBefore) === scrollBeforeBlank) axis.setScroll(viewportBefore, scrollBeforeBlank + estimatePx)
+        if (axis.scroll(viewportBefore) === scrollBeforeBlank) setOwnScroll(viewportBefore, scrollBeforeBlank + estimatePx)
         heldScrollTop = axis.scroll(viewportBefore)
         rememberAnchor()
       }
@@ -907,8 +914,10 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     clampToCount()
     if (windowStart.value !== start || windowEnd.value !== end) await whenPatched()
     const viewport = options.viewport()
-    // a landing on its way: its rows are far from the viewport until it scrolls to them (it fills the window itself)
-    if (!viewport || (landingAskedFor != null && landingAskedFor === landingGeneration)) return
+    // a landing on its way: its rows are far from the viewport until it scrolls to them (it fills the window itself). An extension on its way
+    // (a landing in the same tick started it): it trims the far side itself, and fewer rows under its blank would leave no room to scroll by
+    // the blank's height - the reader would seem to have gone through the blank, and be sent on (rowBeyondBlank)
+    if (!viewport || isWindowChangePending()) return
     trimTop(viewport)
     trimBottom(viewport)
     fill()
@@ -926,6 +935,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     rememberAnchor,
     holdAnchor,
     holdAnchorThroughScroll,
+    setOwnScroll,
     isHeldScrollTop,
     viewScrolled,
     landAt,
