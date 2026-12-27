@@ -927,7 +927,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   /**
    * The scroll came to its end. Stands the view for LOOKAHEAD_MS more - what a fast scroll had its rows mounted for - they go, or every edit
    * after it would pay for them. Not at once: a wheel ends its scroll at every notch, and would have the rows drawn again at the next.
-   * VS Code keeps no line outside the viewport (viewLayer.ts ViewLayerRenderer.render: _removeLinesBefore / _removeLinesAfter).
+   * VS Code has no such rows:
+   * it keeps no line outside the viewport (viewLayer.ts ViewLayerRenderer.render: _removeLinesBefore / _removeLinesAfter); the wait is our own choice.
    */
   function scrollEnded() {
     clearTimeout(restTimer)
