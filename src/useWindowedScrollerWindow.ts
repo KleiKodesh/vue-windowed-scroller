@@ -427,7 +427,10 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   }
 
   /** The view was scrolled, by the reader or a landing: where it is now says again whether the end is what is read. */
-  function viewScrolled(): void { isRowsReplaced = false }
+  function viewScrolled(): void {
+    isRowsReplaced = isAtRest = false
+    clearTimeout(restTimer)
+  }
 
   /** The viewport is where our last hold left it - a scroll event now is that hold's, not a move. */
   function isHeldScrollTop(): boolean {
@@ -751,6 +754,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    */
   function rowsToExtend(viewport: HTMLElement, side: 'top' | 'bottom', shortfallPx: number): number {
     const aheadPx = Math.max(0, shortfallPx) + scrollSpeedPxPerMs * LOOKAHEAD_MS
+    if (scrollSpeedPxPerMs > 0) hasFlingRows = true
     const next = side === 'bottom' ? windowEnd.value : windowStart.value - 1
     if (options.rowSize?.(next) != null) return rowsCovering(next, side === 'bottom' ? 1 : -1, aheadPx + edgePx(viewport) / (isPushedByHand() ? 1 : 4), MAX_EXTEND_ROWS)
     const mounted = windowEnd.value - windowStart.value
@@ -834,12 +838,41 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       trimBottom(viewport)
     }
     await whenPatched()
+    if (isAtRest && hasFlingRows) trimFarRows(viewport)
     // Rows that added no height: growing on at once would mount the whole list. The
     // reader's next move asks for more.
     if (axis.scrollSize(viewport) === heightBefore) return
     // One step may not have been enough (a landing near the end of a short book, a
     // zoom-out that halved every row).
     fill()
+  }
+
+  /** The view stands still since its last scroll, longer than a fast scroll's rows are asked for ahead. */
+  let isAtRest = false
+  /** Rows were asked for by the speed of a scroll, and not trimmed since: only they are taken away at rest. */
+  let hasFlingRows = false
+  let restTimer: ReturnType<typeof setTimeout> | undefined
+
+  /**
+   * The scroll came to its end. Stands the view for LOOKAHEAD_MS more - what a fast scroll had its rows mounted for - they go, or every edit
+   * after it would pay for them. Not at once: a wheel ends its scroll at every notch, and would have the rows drawn again at the next.
+   * VS Code keeps no line outside the viewport (viewLayer.ts ViewLayerRenderer.render: _removeLinesBefore / _removeLinesAfter).
+   */
+  function scrollEnded() {
+    clearTimeout(restTimer)
+    if (!hasFlingRows) return
+    restTimer = setTimeout(() => {
+      isAtRest = true
+      const viewport = options.viewport()
+      if (viewport && !isWindowChangePending()) trimFarRows(viewport)      // (an extension on its way trims once it is drawn: extend)
+    }, LOOKAHEAD_MS)
+  }
+
+  /** The rows further from the viewport than either side keeps. */
+  function trimFarRows(viewport: HTMLElement) {
+    hasFlingRows = false
+    trimTop(viewport)
+    trimBottom(viewport)
   }
 
   function keepPx(viewport: HTMLElement) {
@@ -981,6 +1014,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     holdAnchorThroughLayout,
     isHeldScrollTop,
     viewScrolled,
+    scrollEnded,
     landAt,
     cancelLanding,
     refreshRows,

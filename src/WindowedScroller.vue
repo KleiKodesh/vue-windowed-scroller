@@ -297,6 +297,7 @@ const {
   holdAnchorThroughLayout,
   isHeldScrollTop,
   viewScrolled,
+  scrollEnded,
   landAt,
   cancelLanding,
   refreshRows,
@@ -512,6 +513,7 @@ function currentMoveSource(): WindowedScrollerMoveSource {
 }
 function onViewportScrollEnd() {
   if (landingsInFlight > 0 || isBarPressed) return
+  scrollEnded()
   const source = landingScrollEndOwed ?? (hasMovedSinceMoveEnd ? 'reader' : null)
   landingScrollEndOwed = null
   hasMovedSinceMoveEnd = false

@@ -171,6 +171,20 @@ try {
     return { pass: worst === 0 && await blank() === 0 && after.first > before.last, detail: `rows ${before.first}-${before.last} -> ${after.first}-${after.last}, at most ${worst}px blank` }
   })
 
+  // Trimmed at every end of a scroll, a wheel (one end a notch) had its rows drawn again at each: 17,437 instead of 1,538
+  await test('a fast wheel: its rows ahead are asked for once, and gone when the view has stood still', async (page) => {
+    await page.evaluate(() => window.rig.scrollToIndex(5000))
+    await frames(page, 30)
+    const before = await state(page)
+    await page.mouse.move(300, 300)
+    let most = 0
+    for (let i = 0; i < 40; i++) { await page.mouse.wheel(0, 900); await frames(page, 1); const { first, last } = await state(page); most = Math.max(most, last - first + 1) }
+    const during = await state(page)
+    await page.waitForTimeout(1000)
+    const rest = await state(page), mounted = rest.last - rest.first + 1
+    return { pass: during.requests - before.requests <= 15 && most > 200 && mounted <= 130 && rest.requests === during.requests, detail: `${during.requests - before.requests} asks, at most ${most} rows, ${mounted} at rest` }
+  })
+
   await test('a slow read: pushing meanwhile sends no extra requests; rows appear when it arrives', async (page) => {
     await setMode(page, 'slow')
     const stuck = await toEdge(page)
