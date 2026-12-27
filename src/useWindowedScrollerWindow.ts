@@ -44,6 +44,8 @@ const ROWS_BELOW_ON_REBUILD = 36
  */
 const EXTEND_ROWS = 40
 const MAX_EXTEND_ROWS = 300
+/** Rows mounted in one frame after a landing (growInSteps). */
+const GROW_STEP_ROWS = 8
 /** Extend when the content runs out within this many pixels of the viewport (at least a screen). */
 const MIN_EDGE_PX = 1200
 /** A fast scroll asks for the rows it will have eaten through in this long, so the fetch stays ahead of it. */
@@ -726,12 +728,43 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     landedAt = axis.scroll(viewport)
     // the first callback runs before the paint of its frame, the second one after it
     view.requestAnimationFrame(() => view.requestAnimationFrame(() => {
-      if (generation !== landingGeneration) return      // the newer landing's own
-      landedAt = null
-      if (isTrimDue && !isWindowChangePending()) { trimTop(viewport); trimBottom(viewport) }
-      isTrimDue = false
-      fill()
+      if (generation === landingGeneration) void growInSteps(view, viewport, generation)      // (else: the newer landing's own)
     }))
+  }
+
+  /**
+   * The rows around a landing, in one ask and mounted a few in each frame: all at once they were a task longer than a frame. As VS Code
+   * spreads what the screen does not wait for (async.ts runWhenGlobalIdle; textModelTokens.ts DefaultBackgroundTokenizer goes on in steps).
+   * Ends when nothing lacks, or the reader or a change of rows needs the window now: then fill, as ever.
+   */
+  async function growInSteps(view: Window, viewport: HTMLElement, generation: number) {
+    const isStill = () => generation === landingGeneration && landedAt !== null && axis.scroll(viewport) === landedAt && isCovered(viewport)
+    const lacks = (side: 'top' | 'bottom') => {
+      const scroll = axis.scroll(viewport), px = edgePx(viewport) - (side === 'top' ? scroll : axis.scrollSize(viewport) - scroll - axis.client(viewport))
+      if (px <= 0 || (side === 'top' ? windowStart.value <= 0 : windowEnd.value >= options.count())) return 0
+      return Math.max(1, Math.ceil(px / Math.max(1, axis.scrollSize(viewport) / Math.max(1, windowEnd.value - windowStart.value))))
+    }
+    if (isStill()) {
+      const top = lacks('top'), bottom = lacks('bottom')
+      try {
+        if (top + bottom > 0) await options.ensureRows(Math.max(0, windowStart.value - top), Math.min(options.count(), windowEnd.value + bottom))
+      } catch {
+        // not to be had: asked again at the reader's next move, as after any failed extension
+        if (generation === landingGeneration) landedAt = null
+        return
+      }
+      while (isStill() && !isWindowChangePending()) {
+        const side = lacks('bottom') ? 'bottom' : 'top', rows = lacks(side)
+        if (rows === 0) break
+        await extend(side, Math.min(rows, GROW_STEP_ROWS))
+        await new Promise((resolve) => view.requestAnimationFrame(resolve))
+      }
+    }
+    if (generation !== landingGeneration) return
+    landedAt = null
+    if (isTrimDue && !isWindowChangePending()) trimFarRows(viewport)
+    isTrimDue = false
+    fill()
   }
 
   /** The scroller sets the scroll itself (a hold, a landing): the reader has not moved by that, so their speed is measured on from there. */
@@ -741,6 +774,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (end < lastScrollTop - 1 && before >= end - 1) lastScrollTop = before
     axis.setScroll(viewport, to)
     lastScrollTop += axis.scroll(viewport) - before
+    if (landedAt !== null && landedAt === before) landedAt = axis.scroll(viewport)
   }
 
   const isPushedByHand = () => performance.now() - (options.readerPushedAt?.() ?? -Infinity) < SCROLL_GOES_ON_MS
