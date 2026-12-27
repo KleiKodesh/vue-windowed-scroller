@@ -147,6 +147,24 @@ try {
     return { pass: Math.max(told.back, told.nudged, told.home) <= told.one + 10, detail: JSON.stringify(told) }
   })
 
+  // VS Code draws the viewport's lines in the first frame of a jump and nothing beside them (viewLayer.ts ViewLayerRenderer.render)
+  await test('a far jump: its first frame has the rows it lands with alone, the window grows after it', async (page) => {
+    const told = await page.evaluate(async () => {
+      const { rig } = window, viewport = document.querySelector('#viewport')
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+      const rows = () => [...viewport.querySelectorAll('.windowed-scroller-row')]
+      const isCovered = () => { const box = viewport.getBoundingClientRect(), all = rows(); return all[0].getBoundingClientRect().top <= box.top && all.at(-1).getBoundingClientRect().bottom >= box.bottom }
+      await rig.scrollToIndex(2000); for (let i = 0; i < 20; i++) await frame()
+      const asked = rig.requests
+      await rig.scrollToIndex(7000)
+      await frame()
+      const first = { rows: rows().length, asks: rig.requests - asked, isCovered: isCovered() }
+      for (let i = 0; i < 20; i++) await frame()
+      return { first, grown: rows().length }
+    })
+    return { pass: told.first.rows <= 49 && told.first.asks === 1 && told.first.isCovered && told.grown > told.first.rows, detail: JSON.stringify(told) }
+  })
+
   for (const way of ['wheel', 'drag of the bar']) await test(`a fast ${way} right after a jump: the view stays covered with rows`, async (page) => {
     await page.evaluate(() => window.rig.scrollToIndex(5000))
     await frames(page, 30)      // (the thumb glides to its place)

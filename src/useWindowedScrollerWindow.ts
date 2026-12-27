@@ -467,6 +467,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   /** Abandons any landing in flight: it will not move the view when its rows arrive. */
   function cancelLanding() {
     landingGeneration++
+    landedAt = null
   }
 
   /**
@@ -484,6 +485,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     if (count <= 0) return false
     const target = Math.max(0, Math.min(index, count - 1))
     const generation = ++landingGeneration
+    landedAt = null
     const goal = landingRow = { index: target }
     const viewportNow = options.viewport()
     const edge = viewportNow ? edgePx(viewportNow) : MIN_EDGE_PX
@@ -517,6 +519,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       if (isTargetPastEnd) return landAt(options.count() - 1, { align: landing.align ?? 'end' })
       if (!applied) return landingNotApplied()
     }
+    // rows changed in this same tick are not in the DOM yet: without their height the scroll would be cut off short of the row
+    while (patchesPending > 0 && generation === landingGeneration) await nextTick()
     // Cancelled (or superseded) after the window moved: the reader moved on, but
     // the new rows still need an anchor to hold and their neighbours filled.
     if (generation !== landingGeneration) {
@@ -554,7 +558,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     // the way a landing went is no speed of the reader's: the rows for a fling (LOOKAHEAD_MS) are not asked for after it. VS Code draws
     // after a jump the lines of the viewport alone, as after any scroll (viewLayer.ts ViewLayerRenderer.render)
     lastFillAt = 0
-    fill()
+    fillOncePainted(viewport)
     return true
   }
 
@@ -654,6 +658,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       }
     }
     if (!viewport || isWindowChangePending() || windowEnd.value <= windowStart.value) return
+    if (landedAt !== null && axis.scroll(viewport) === landedAt && isCovered(viewport)) return
     const count = options.count()
     const now = performance.now()
     const elapsed = now - lastFillAt
@@ -673,6 +678,38 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   let lastFillAt = 0
   let lastFillScrollTop = 0
   let scrollSpeedPxPerMs = 0
+
+  /** Where a landing not painted yet left the view; null: none. Until the reader leaves it the window is not grown (fill). */
+  let landedAt: number | null = null
+  /** Rows were changed beside that landing: what is far outside the viewport goes once it is painted (settleAfterPatch). */
+  let isTrimDue = false
+
+  /** The mounted rows cover the viewport and go on below it, or as far as the list goes (ending right at its edge, they may have cut a landing short). */
+  function isCovered(viewport: HTMLElement): boolean {
+    const scroll = axis.scroll(viewport), last = options.rowElement(windowEnd.value - 1)
+    return !!last && scroll >= placeholderTopPx.value && (windowEnd.value >= options.count() || axis.offset(last) + axis.size(last) > scroll + axis.client(viewport) + 1)
+  }
+
+  /**
+   * After a landing: the rows it mounted are painted first, the window grows after that. Grown at once, two patches and their layouts stood
+   * before the first frame of a jump. VS Code draws the viewport's lines in the next frame, and nothing beside them (view.ts _scheduleRender,
+   * viewLayer.ts ViewLayerRenderer.render). A hidden window paints nothing, and rows that do not cover the
+   * viewport (flowing text) leave it blank: there the window grows at once.
+   */
+  function fillOncePainted(viewport: HTMLElement) {
+    const view = viewport.ownerDocument?.defaultView
+    if (!view || viewport.ownerDocument.visibilityState === 'hidden' || !isCovered(viewport)) { fill(); return }
+    const generation = landingGeneration
+    landedAt = axis.scroll(viewport)
+    // the first callback runs before the paint of its frame, the second one after it
+    view.requestAnimationFrame(() => view.requestAnimationFrame(() => {
+      if (generation !== landingGeneration) return      // the newer landing's own
+      landedAt = null
+      if (isTrimDue && !isWindowChangePending()) { trimTop(viewport); trimBottom(viewport) }
+      isTrimDue = false
+      fill()
+    }))
+  }
 
   /** Sets the scroll for the scroller itself (a hold, a nudge): no speed of the reader's, whose own moves alone ask for a fling's rows (fill). */
   function setOwnScroll(viewport: HTMLElement, position: number) {
@@ -852,6 +889,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
   function replaceRows(at: number, removed: number, inserted: number) {
     // the count prop is that of the last patch: the changes since then are not in it
     const count = options.count() + rowsNotCounted
+    landedAt = null
     // where the reader is now: they may have scrolled since the last look
     isRowsReplaced = true
     rememberAnchor()
@@ -918,6 +956,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     // (a landing in the same tick started it): it trims the far side itself, and fewer rows under its blank would leave no room to scroll by
     // the blank's height - the reader would seem to have gone through the blank, and be sent on (rowBeyondBlank)
     if (!viewport || isWindowChangePending()) return
+    // a landing not painted yet: the rows it mounted stay till then (fillOncePainted trims them)
+    if (landedAt !== null) { isTrimDue = true; return }
     trimTop(viewport)
     trimBottom(viewport)
     fill()
