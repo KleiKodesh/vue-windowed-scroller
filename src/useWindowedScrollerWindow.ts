@@ -31,7 +31,8 @@ import { createScrollAxis, type ScrollAxis } from './windowedScrollerAxis'
 /**
  * Rows mounted above / below the target when the window is rebuilt around a jump - at most: rows of known
  * size (rowSize) are mounted only as far as they cover the extension edge (above) and a screen plus the edge
- * (below), so a list of tall rows (pages) mounts a few, not dozens.
+ * (below), so a list of tall rows (pages) mounts a few, not dozens. Of unknown size: all of them are asked for,
+ * and those the screen shows are mounted first (rowsOnScreen), the rest after the paint (fillOncePainted).
  */
 const ROWS_ABOVE_ON_REBUILD = 12
 const ROWS_BELOW_ON_REBUILD = 36
@@ -519,14 +520,18 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
     const goal = landingRow = { index: target }
     const viewportNow = options.viewport()
     const edge = viewportNow ? edgePx(viewportNow) : MIN_EDGE_PX
-    const wantEnd = Math.min(count, target + rowsCovering(target, 1, edge + (viewportNow ? axis.client(viewportNow) : 0), ROWS_BELOW_ON_REBUILD))
+    const askEnd = Math.min(count, target + rowsCovering(target, 1, edge + (viewportNow ? axis.client(viewportNow) : 0), ROWS_BELOW_ON_REBUILD))
+    const onScreen = viewportNow && landing.align !== 'end' ? rowsOnScreen(viewportNow, target, landing.offsetPx ?? 0) : null
+    const wantEnd = onScreen ? Math.min(askEnd, target + onScreen.below) : askEnd
+    // (the list ends on that screen: what stands above the target fills it)
+    const rowsAbove = onScreen && wantEnd < count ? onScreen.above : ROWS_ABOVE_ON_REBUILD
     if (landing.fresh || !isRowInWindow(target) || !options.rowElement(target)) {
       const start = blockStartOf(Math.max(0, target - rowsCovering(target - 1, -1, edge, ROWS_ABOVE_ON_REBUILD)))
       // Fetching the rows can shrink the count (a list whose length was an estimate
       // until its rows were read): a target now past the end lands on the new last
       // row instead of mounting an empty window beyond it — a blank screen.
       let isTargetPastEnd = false
-      const applied = await prepareWindow(generation, start, wantEnd, (alignedStart) => {
+      const applied = await prepareWindow(generation, start, askEnd, (alignedStart) => {
         const shift = goal.index - target
         if (goal.index >= options.count()) { isTargetPastEnd = true; return }
         // Nothing to hold through the rebuild: the view is leaving wherever it was. The blank of an
@@ -534,14 +539,15 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
         clearPlaceholders()
         anchor = null
         isPinnedToEnd = false
-        windowStart.value = shift === 0 ? alignedStart : blockStartOf(Math.max(0, alignedStart + shift))
+        const mountStart = Math.max(alignedStart, blockStartOf(Math.max(0, target - rowsAbove)))
+        windowStart.value = shift === 0 ? mountStart : blockStartOf(Math.max(0, mountStart + shift))
         windowEnd.value = Math.min(wantEnd + shift, options.count())
       }, true)
       if (isTargetPastEnd) return landAt(options.count() - 1, { align: landing.align ?? 'end' })
       if (!applied) return landingNotApplied()
     } else if (windowEnd.value < wantEnd) {
       let isTargetPastEnd = false
-      const applied = await prepareWindow(generation, windowEnd.value, wantEnd, () => {
+      const applied = await prepareWindow(generation, windowEnd.value, askEnd, () => {
         if (goal.index >= options.count()) { isTargetPastEnd = true; clampToCount(); return }
         windowEnd.value = Math.min(Math.max(windowEnd.value, wantEnd + goal.index - target), options.count())
         clampToCount()
@@ -660,6 +666,19 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       rows++
     }
     return Math.max(1, rows)
+  }
+
+  /**
+   * The rows a landing mounts for its first frame, of unknown size: what covers the viewport at the mounted rows' average height, half as much
+   * again for rows lower than those, and at most what a rebuild mounts; above the target, as much as `offsetPx` leaves of the screen there.
+   * Too few after all: filled before the paint (fillOncePainted). VS Code draws the lines in view and none beside them (viewLayer.ts
+   * ViewLayerRenderer.render). Null: the sizes are known (rowsCovering), or nothing is mounted to go by.
+   */
+  function rowsOnScreen(viewport: HTMLElement, target: number, offsetPx: number): { above: number; below: number } | null {
+    const mounted = windowEnd.value - windowStart.value, contentPx = axis.scrollSize(viewport) - placeholdersPx()
+    if (options.rowSize?.(target) != null || mounted <= 0 || contentPx <= 0) return null
+    const rowsFor = (px: number, limit: number) => Math.min(limit, Math.ceil(px * 1.5 * mounted / contentPx) + 1)
+    return { above: rowsFor(Math.max(0, -offsetPx), ROWS_ABOVE_ON_REBUILD), below: rowsFor(axis.client(viewport) + Math.max(0, offsetPx), ROWS_BELOW_ON_REBUILD) }
   }
 
   /**

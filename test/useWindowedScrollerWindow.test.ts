@@ -91,6 +91,21 @@ describe('useWindowedScrollerWindow after a far jump', () => {
     await settle()
     expect(mounted()).toBeLessThanOrEqual(first)
   })
+
+  it.each([['at the top', {}, 1, 31], ['lower on the screen', { offsetPx: -100 }, 9, 31], ['at the bottom', { align: 'end' as const }, 12, 36]])(
+    'mounts what the screen shows first, and asks for all the rows of before: %s', async (_, landing, above, below) => {
+      const asked: [number, number][] = []
+      const viewport = { scrollTop: 0, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }), get scrollHeight() { return (window.windowEnd.value - window.windowStart.value) * 20 } }
+      const window = useWindowedScrollerWindow({
+        count: () => 50_000, viewport: () => viewport as unknown as HTMLElement, rowElement: () => null,
+        ensureRows: async (start, end) => { asked.push([start, end]) },
+      })
+      window.windowStart.value = 100
+      window.windowEnd.value = 200
+      await window.landAt(9_000, landing)
+      expect(asked[0]).toEqual([8_988, 9_036])
+      expect([9_000 - window.windowStart.value, window.windowEnd.value - 9_000]).toEqual([above, below])
+    })
 })
 
 describe('useWindowedScrollerWindow replaceRows (rows inserted / removed mid-list)', () => {
