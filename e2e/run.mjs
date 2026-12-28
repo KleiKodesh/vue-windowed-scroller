@@ -420,7 +420,7 @@ try {
     for (let i = 0; i < 120; i++) {
       await rig.scrollToIndex(2000 + random(5000))
       await wait(20)
-      const start = readerNow(), isScrollFirst = i % 2 === 0, by = 60 + random(200)      // (within the rows a jump mounts; scrolled to their very end, the view goes on past them: rowBeyondBlank)
+      const start = readerNow(), isScrollFirst = i % 2 === 0, by = 300 + random(700)
       const change = () => rig.splice(start.index - 1 - random(5), random(3) === 0 ? 1 : 0, 1 + random(250))
       let wanted
       if (isScrollFirst) { viewport.scrollTop += by; wanted = readerNow(); change() } else { change(); viewport.scrollTop += by; const box = viewport.getBoundingClientRect(); const row = [...viewport.querySelectorAll('.windowed-scroller-row')].find((one) => one.getBoundingClientRect().bottom > box.top + 1); wanted = { row, name: Number(row.textContent.match(/\d+/)[0]), top: row.getBoundingClientRect().top - box.top } }
@@ -465,6 +465,7 @@ try {
     for (let i = 0; i < 192; i++) {
       await rig.scrollToIndex(2000 + random(5000))
       await wait(15)
+      // a mounted row near the bottom of the screen; the change falls up to 20 rows to either side of it and the jump up to 40: before and after the change, in it, on rows mounted and not
       const first = Number(viewport.querySelector('.windowed-scroller-row').dataset.index) + 19
       rig.splice(first + random(40) - 20, random(4), random(60))
       const target = first + random(80) - 40

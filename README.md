@@ -8,6 +8,9 @@ boxes at estimated offsets. So:
 
 - **Jumps are exact.** `scrollToIndex(5000)` builds the window at row 5000 and sets the
   scroll from the row's measured position: one render, no drift, no settle loop.
+  A jump first mounts the rows the screen shows and grows after that frame. Their sizes are not known before they
+  are drawn, so their number is a guess: the viewport at the average height of the rows mounted now, times 1.5 for
+  rows up to a third lower than those. Still too few, the rest is mounted before the paint.
 - **The reader's place holds still.** Rows mounting above, a zoom, a font arriving, a
   width change re-wrapping text: the row (down to the very words) at the top of the
   viewport stays where it was.

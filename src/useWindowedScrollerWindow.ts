@@ -818,6 +818,8 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
    * Null while the blank still has room to scroll into.
    */
   function rowBeyondBlank(viewport: HTMLElement): number | null {
+    // a blank not drawn yet was not scrolled through: the view at the end of the rows alone would read as past it
+    if (patchesPending > 0) return null
     const mounted = windowEnd.value - windowStart.value
     const scrollSize = axis.scrollSize(viewport)
     const scroll = axis.scroll(viewport)
@@ -885,6 +887,7 @@ export function useWindowedScrollerWindow(options: WindowedScrollerWindowOptions
       const estimatePx = Math.round((heightBefore / mountedRows) * (addEnd - addStart))
       if (side === 'bottom') {
         placeholderBottomPx.value = estimatePx
+        void whenPatched()      // (rowBeyondBlank: not drawn till then)
       } else {
         const scrollBeforeBlank = axis.scroll(viewportBefore)
         placeholderTopPx.value = estimatePx
